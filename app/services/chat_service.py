@@ -1,0 +1,38 @@
+from uuid import uuid4
+
+from app.schemas.chat import ChatRequest, ChatResponse
+from app.core.config import Settings
+from app.providers.base import LLMProvider
+
+
+class ChatService:
+
+    def __init__(self, provider: LLMProvider, settings: Settings):
+        self.provider = provider
+        self.settings = settings
+
+    async def process_chat(self, request: ChatRequest) -> ChatResponse:
+
+        conversation_id = request.conversation_id
+
+        if conversation_id is None:
+            conversation_id = uuid4()
+
+        model = request.model or self.settings.default_model
+
+        temperature = (
+            request.temperature
+            if request.temperature is not None
+            else self.settings.default_temperature
+        )
+
+        generated_message = await self.provider.generate(
+            request.message, model=model, temperature=temperature
+        )
+
+        return ChatResponse(
+            conversation_id=conversation_id,
+            message=generated_message,
+            model=model,
+            status="completed",
+        )
