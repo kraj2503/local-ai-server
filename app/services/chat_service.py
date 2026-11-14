@@ -57,10 +57,14 @@ class ChatService:
 
         try:
             async for chunk in self.provider.stream(
-                request.message, model=model, temperature=temperature
-            ):
-                yield {"event": "token", "content": chunk}
-
+                    request.message,
+                    model=model,
+                    temperature=temperature,
+                ):  
+                yield {
+                    "event": chunk["type"],
+                    "content": chunk["content"],
+                }
         except LLMProviderError:
             yield {
                 "event": "error",
