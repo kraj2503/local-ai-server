@@ -4,7 +4,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Conversation
-
+from sqlalchemy import func, select
 
 class ConversationRepository:
 
@@ -32,6 +32,11 @@ class ConversationRepository:
 
         return result.scalar_one_or_none()
 
+    async def count_all(self) -> int:
+        result = await self.session.execute(
+            select(func.count()).select_from(Conversation)
+        )
+        return result.scalar_one()
     async def list_all(
         self,
         offset: int = 0,

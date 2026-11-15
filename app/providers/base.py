@@ -1,11 +1,13 @@
 from typing import AsyncIterator, Protocol
 
+from langchain_core.messages import BaseMessage
+
 
 class LLMProvider(Protocol):
 
     async def generate(
         self,
-        prompt: str,
+        messages: list[BaseMessage],
         *,
         model: str,
         temperature: float,
@@ -13,7 +15,7 @@ class LLMProvider(Protocol):
 
     def stream(
         self,
-        prompt: str,
+        messages: list[BaseMessage],
         *,
         model: str,
         temperature: float,

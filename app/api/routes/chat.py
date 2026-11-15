@@ -1,25 +1,35 @@
-from fastapi import APIRouter, Depends, status
 import json
+
+from fastapi import APIRouter, Depends, status
 from fastapi.responses import StreamingResponse
+
+from app.api.dependencies import get_chat_service
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.chat_service import ChatService
-from app.api.dependencies import get_chat_service
 
 router = APIRouter()
 
 
-@router.post("/chat", status_code=status.HTTP_200_OK, response_model=ChatResponse)
+@router.post(
+    "/chat",
+    status_code=status.HTTP_200_OK,
+    response_model=ChatResponse,
+)
 async def chat(
-    request: ChatRequest, service: ChatService = Depends(get_chat_service)
+    request: ChatRequest,
+    service: ChatService = Depends(get_chat_service),
 ) -> ChatResponse:
-
     return await service.process_chat(request)
 
 
-@router.post("/chat/stream", status_code=status.HTTP_200_OK, response_model=ChatResponse)
+@router.post(
+    "/chat/stream",
+    status_code=status.HTTP_200_OK,
+)
 async def stream_chat(
-    request: ChatRequest, service: ChatService = Depends(get_chat_service)
-) -> ChatResponse:
+    request: ChatRequest,
+    service: ChatService = Depends(get_chat_service),
+) -> StreamingResponse:
 
     async def event_generator():
         async for event in service.stream_chat(request):
@@ -32,5 +42,9 @@ async def stream_chat(
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
     )

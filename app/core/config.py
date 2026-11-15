@@ -15,13 +15,21 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
 
     default_temperature: float = Field(default=0.7, ge=0, le=2)
-    
+
     database_url: SecretStr | None =None
 
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
-
+    model_reasoning: dict[str, bool] = {
+        "qwen3.5:4b": True,
+        "qwen2.5:3b": False,
+        "llama3:8b": False,
+    }
+    embedding_model: str = "nomic-embed-text"
+    embedding_dimensions: int = 768
+    memory_top_k: int = 5
+    memory_min_similarity: float = 0.40
 
 @lru_cache
 def get_settings() -> Settings:

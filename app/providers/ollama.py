@@ -4,21 +4,30 @@ from langchain_ollama import ChatOllama
 
 from app.core.config import Settings
 from app.providers.exceptions import LLMGenerationError
-
+from app.core.config import Settings
 
 class OllamaProvider:
 
     def __init__(self, settings: Settings):
         self.base_url = settings.ollama_base_url
-
-    def _get_model(self, model: str, temperature: float) -> ChatOllama:
+        self.settings = settings
+    
+    def _get_model(
+    self,
+    model: str,
+    temperature: float,
+    reasoning: bool,
+) -> ChatOllama:
         return ChatOllama(
             base_url=self.base_url,
             model=model,
             temperature=temperature,
-            reasoning=True,
+            reasoning=reasoning,
         )
 
+    def _get_reasoning(self, model: str) -> bool:
+        return self.settings.model_reasoning.get(model, False)
+    
     async def generate(
         self,
         prompt: str,
@@ -27,8 +36,9 @@ class OllamaProvider:
         temperature: float,
     ) -> str:
 
-        llm = self._get_model(model, temperature)
-
+        reasoning = self._get_reasoning(model)
+        llm = self._get_model(model, temperature, reasoning)
+        
         try:
             response = await llm.ainvoke(prompt)
             if not isinstance(response.content, str):
@@ -50,21 +60,22 @@ class OllamaProvider:
         temperature: float,
     ) -> AsyncIterator[dict[str, str]]:
 
-        llm = self._get_model(model, temperature)
-
+        reasoning = self._get_reasoning(model)
+        llm = self._get_model(model, temperature, reasoning)
+                
         try:
             async for chunk in llm.astream(prompt):
 
-                reasoning = (
+                reasoning_content = (
                     chunk.additional_kwargs.get("reasoning_content")
                     if chunk.additional_kwargs
                     else None
                 )
 
-                if isinstance(reasoning, str) and reasoning:
+                if isinstance(reasoning_content, str) and reasoning_content:
                     yield {
                         "type": "thinking",
-                        "content": reasoning,
+                        "content": reasoning_content,
                     }
 
                 if isinstance(chunk.content, str) and chunk.content:

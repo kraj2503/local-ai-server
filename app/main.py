@@ -6,7 +6,7 @@ from app.core.config import get_settings
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from app.providers.exceptions import LLMProviderError
-
+from app.services.exceptions import ConversationNotFoundError
 
 settings = get_settings()
 
@@ -30,4 +30,15 @@ async def llm_provider_exception_handler(request: Request, exc: LLMProviderError
             "error": "llm_provider_error",
             "message": "The AI provider failed to process your request.",
         },
+    )
+
+
+@app.exception_handler(ConversationNotFoundError)
+async def conversation_not_found_handler(
+    request: Request,
+    exc: ConversationNotFoundError,
+):
+    return JSONResponse(
+        status_code=404,
+        content={"error": "Conversation_not_found", "message": str(exc)},
     )
