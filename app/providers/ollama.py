@@ -1,23 +1,23 @@
 from typing import AsyncIterator
 
+from langchain_core.messages import BaseMessage
 from langchain_ollama import ChatOllama
 
 from app.core.config import Settings
 from app.providers.exceptions import LLMGenerationError
-from app.core.config import Settings
+
 
 class OllamaProvider:
-
     def __init__(self, settings: Settings):
         self.base_url = settings.ollama_base_url
         self.settings = settings
-    
+
     def _get_model(
-    self,
-    model: str,
-    temperature: float,
-    reasoning: bool,
-) -> ChatOllama:
+        self,
+        model: str,
+        temperature: float,
+        reasoning: bool,
+    ) -> ChatOllama:
         return ChatOllama(
             base_url=self.base_url,
             model=model,
@@ -27,20 +27,20 @@ class OllamaProvider:
 
     def _get_reasoning(self, model: str) -> bool:
         return self.settings.model_reasoning.get(model, False)
-    
+
     async def generate(
         self,
-        prompt: str,
+        messages: list[BaseMessage],
         *,
         model: str,
         temperature: float,
     ) -> str:
-
         reasoning = self._get_reasoning(model)
         llm = self._get_model(model, temperature, reasoning)
-        
+
         try:
-            response = await llm.ainvoke(prompt)
+            response = await llm.ainvoke(messages)
+
             if not isinstance(response.content, str):
                 raise LLMGenerationError("Expected a text response")
 
@@ -48,23 +48,21 @@ class OllamaProvider:
 
         except LLMGenerationError:
             raise
-
         except Exception as exc:
             raise LLMGenerationError("Ollama generation failed") from exc
 
     async def stream(
         self,
-        prompt: str,
+        messages: list[BaseMessage],
         *,
         model: str,
         temperature: float,
     ) -> AsyncIterator[dict[str, str]]:
-
         reasoning = self._get_reasoning(model)
         llm = self._get_model(model, temperature, reasoning)
-                
+
         try:
-            async for chunk in llm.astream(prompt):
+            async for chunk in llm.astream(messages):
 
                 reasoning_content = (
                     chunk.additional_kwargs.get("reasoning_content")

@@ -3,70 +3,47 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models.memory import Memory
+from app.db.models import Message
 
 
-class MemoryRepository:
+class MessageRepository:
+
     def __init__(self, session: AsyncSession):
         self.session = session
 
     async def create(
         self,
-        *,
+        conversation_id: uuid.UUID,
+        role: str,
         content: str,
-        embedding: list[float],
-        category: str = "general",
-        importance: float = 0.5,
-        source_conversation_id: uuid.UUID | None = None,
-    ) -> Memory:
-        memory = Memory(
+    ) -> Message:
+        message = Message(
+            conversation_id=conversation_id,
+            role=role,
             content=content,
-            embedding=embedding,
-            category=category,
-            importance=importance,
-            source_conversation_id=source_conversation_id,
         )
 
-        self.session.add(memory)
+        self.session.add(message)
         await self.session.flush()
 
-        return memory
+        return message
 
-    async def search(
+    async def list_by_conversation(
         self,
-        embedding: list[float],
-        *,
-        limit: int = 5,
-        min_similarity: float = 0.40,
-    ) -> list[tuple[Memory, float]]:
-        distance = Memory.embedding.cosine_distance(embedding)
-
-        statement = (
-            select(Memory, (1 - distance).label("similarity"))
-            .where(distance <= 1 - min_similarity)
-            .order_by(distance)
+        conversation_id: uuid.UUID,
+        offset: int = 0,
+        limit: int = 100,
+    ) -> list[Message]:
+        result = await self.session.execute(
+            select(Message)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(
+                Message.created_at.asc(),
+                Message.id.asc(),
+            )
+            .offset(offset)
             .limit(limit)
         )
 
-        result = await self.session.execute(statement)
-
-        return [(memory, float(similarity)) for memory, similarity in result.all()]
-
-    async def list_all(self) -> list[Memory]:
-        statement = select(Memory).order_by(Memory.created_at.desc())
-
-        result = await self.session.execute(statement)
         return list(result.scalars().all())
-
-    async def delete(self, memory_id: uuid.UUID) -> bool:
-        statement = select(Memory).where(Memory.id == memory_id)
-        result = await self.session.execute(statement)
-        memory = result.scalar_one_or_none()
-
-        if memory is None:
-            return False
-
-        await self.session.delete(memory)
-        await self.session.flush()
-
-        return True
+  

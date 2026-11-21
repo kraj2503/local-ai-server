@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 768
     memory_top_k: int = 5
     memory_min_similarity: float = 0.40
+    # Automatic memory extraction
+    memory_extraction_enabled: bool = True
+    memory_extraction_model: str = "qwen2.5:3b"
+    memory_extraction_temperature: float = 0.0
 
 @lru_cache
 def get_settings() -> Settings:

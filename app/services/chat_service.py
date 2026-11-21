@@ -171,7 +171,8 @@ class ChatService:
         }
 
         answer_parts: list[str] = []
-        thinking_notified = False
+        thinking_parts: list[str] = []
+        # thinking_notified = False
 
         try:
             async for chunk in self.provider.stream(
@@ -185,15 +186,22 @@ class ChatService:
                 # Never send raw internal reasoning to the UI.
                 # Show a useful status instead.
                 if chunk_type == "thinking":
-                    if not thinking_notified:
-                        yield {
-                            "event": "activity",
-                            "status": "in_progress",
-                            "message": "Model is working through the problem.",
-                        }
-                        thinking_notified = True
+                    thinking_parts.append(content)
+                    
+                    yield {
+                        "event": "thinking",
+                        "content": content,
+                    }
 
-                    continue
+                # if not thinking_notified:
+                #     yield {
+                #         "event": "activity",
+                #         "status": "in_progress",
+                #         "message": "Model is working through the problem.",
+                #     }
+                #     thinking_notified = True
+
+                # continue
 
                 if chunk_type == "token":
                     answer_parts.append(content)
