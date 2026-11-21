@@ -33,6 +33,32 @@ Rules:
 9. Avoid duplicate candidates.
 10. Return an empty candidate list if nothing is worth remembering.
 
+
+Use these categories accurately:
+
+- preferences: stable user preferences
+- hardware: physical hardware and specifications
+- software: operating systems, applications and software configuration
+- projects: active projects and architectural decisions
+- workflow: recurring processes
+- goals: long-term objectives
+- skills: user skills and expertise
+- technology: general technical interests
+- general: facts that do not fit elsewhere
+
+Examples:
+"I prefer Python for backend development."
+Category: preferences
+
+"My server has 16 GB RAM."
+Category: hardware
+
+"My server runs Lubuntu."
+Category: software
+
+Use an importance score between 0 and 1.
+Avoid using general when a more specific category applies.
+
 Return structured output matching the supplied schema.
 """
 
