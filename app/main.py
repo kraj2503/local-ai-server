@@ -13,6 +13,9 @@ from app.providers.exceptions import LLMProviderError
 from app.services.exceptions import ConversationNotFoundError
 from app.scheduler.worker import SchedulerWorker
 from app.notifications.worker import NotificationWorker
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from app.api.routes import pwa
 
 # Importing this module registers the available task handlers.
 import app.scheduler.tasks  # noqa: F401
@@ -81,6 +84,17 @@ app = FastAPI(
 
 app.include_router(health.router)
 app.include_router(router.router)
+app.include_router(pwa.router)
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+WEB_DIR.mkdir(parents=True, exist_ok=True)
+
+# Keep this last: the root static mount must not intercept API routes.
+app.mount(
+    "/",
+    StaticFiles(directory=str(WEB_DIR), html=True),
+    name="pwa",
+)
 
 
 @app.exception_handler(LLMProviderError)

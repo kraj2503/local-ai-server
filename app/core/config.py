@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     notification_poll_interval: int = 5
     notification_max_retries: int = 5
 
+    # Browser PWA authentication
+    pwa_pairing_token: SecretStr | None = None
+    pwa_session_secret: SecretStr | None = None
+    pwa_session_ttl_seconds: int = 2592000
+    pwa_allowed_origin: str | None = None
+
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
