@@ -1,5 +1,15 @@
 from app.db.models.conversation import Conversation
 from app.db.models.message import Message
 from app.db.models.memory import Memory
+from app.db.models.memory_approval import MemoryApproval
+from app.db.models.scheduled_job import ScheduledJob
+from app.db.models.job_execution import JobExecution
 
-__all__ = ["Conversation", "Message", "Memory"]
+__all__ = [
+    "Conversation",
+    "Message",
+    "Memory",
+    "MemoryApproval",
+    "ScheduledJob",
+    "JobExecution",
+]

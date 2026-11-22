@@ -1,20 +1,67 @@
-from fastapi import FastAPI
-from .api.routes import health
-from .api.routes.dependencies import get_query_token
-from .api import router
-from app.core.config import get_settings
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+
+from app.api.routes import health
+from app.api import router
+from app.core.config import get_settings
+from app.db.session import get_session_factory, close_database
 from app.providers.exceptions import LLMProviderError
 from app.services.exceptions import ConversationNotFoundError
+from app.scheduler.worker import SchedulerWorker
+
+# Importing this module registers the available task handlers.
+import app.scheduler.tasks  # noqa: F401
+
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 settings = get_settings()
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("Starting application...")
+
+    worker = SchedulerWorker(
+        session_factory=get_session_factory(),
+        poll_interval=5,
+        lease_seconds=600,
+        batch_size=20,
+    )
+
+    worker_task = asyncio.create_task(worker.run_forever())
+
+    app.state.scheduler_worker = worker
+
+    logger.info("Scheduler worker launched.")
+
+    try:
+        yield
+
+    finally:
+        logger.info("Shutting down application...")
+
+        worker.stop()
+        await worker_task
+
+        await close_database()
+
+        logger.info("Application shutdown complete.")
+
+
 app = FastAPI(
-    # dependencies=[Depends(get_query_token)]
     title=settings.app_name,
     version=settings.app_version,
     description="Local LLM inference and LangGraph orchestration API",
+    lifespan=lifespan,
 )
 
 
@@ -23,7 +70,10 @@ app.include_router(router.router)
 
 
 @app.exception_handler(LLMProviderError)
-async def llm_provider_exception_handler(request: Request, exc: LLMProviderError):
+async def llm_provider_exception_handler(
+    request: Request,
+    exc: LLMProviderError,
+):
     return JSONResponse(
         status_code=502,
         content={
@@ -40,5 +90,8 @@ async def conversation_not_found_handler(
 ):
     return JSONResponse(
         status_code=404,
-        content={"error": "Conversation_not_found", "message": str(exc)},
+        content={
+            "error": "Conversation_not_found",
+            "message": str(exc),
+        },
     )
