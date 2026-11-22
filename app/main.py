@@ -12,6 +12,7 @@ from app.db.session import get_session_factory, close_database
 from app.providers.exceptions import LLMProviderError
 from app.services.exceptions import ConversationNotFoundError
 from app.scheduler.worker import SchedulerWorker
+from app.notifications.worker import NotificationWorker
 
 # Importing this module registers the available task handlers.
 import app.scheduler.tasks  # noqa: F401
@@ -36,7 +37,19 @@ async def lifespan(app: FastAPI):
         lease_seconds=600,
         batch_size=20,
     )
+    notification_worker = NotificationWorker(
+        session_factory=get_session_factory(),
+        poll_interval=settings.notification_poll_interval,
+        batch_size=20,
+    )
 
+    notification_task = asyncio.create_task(
+        notification_worker.run_forever()
+    )
+
+    app.state.notification_worker = notification_worker
+
+    logger.info("Notification worker launched.")
     worker_task = asyncio.create_task(worker.run_forever())
 
     app.state.scheduler_worker = worker
@@ -51,7 +64,8 @@ async def lifespan(app: FastAPI):
 
         worker.stop()
         await worker_task
-
+        notification_worker.stop()
+        await notification_task
         await close_database()
 
         logger.info("Application shutdown complete.")
