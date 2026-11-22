@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10131b">
+  <meta name="description" content="Private notifications from your local AI server.">
+  <title>Home AI · Notifications</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark">H</span>
+        <span>
+          <strong>Home AI</strong>
+          <small>PERSONAL SERVER</small>
+        </span>
+      </a>
+      <div class="header-actions">
+        <span id="connectionStatus" class="status"><i></i> Connecting</span>
+        <button id="installButton" class="icon-button hidden" aria-label="Install app" title="Install app">↓</button>
+      </div>
+    </header>
+
+    <section id="pairingView" class="panel auth-panel hidden">
+      <div class="eyebrow">PRIVATE ACCESS</div>
+      <h1>Connect your device.</h1>
+      <p class="muted">Enter the pairing code generated on your home server. It will only be used to establish a secure browser session.</p>
+      <form id="pairingForm">
+        <label for="pairingCode">Pairing code</label>
+        <input id="pairingCode" type="password" autocomplete="off"
+               placeholder="Paste your pairing code" required minlength="16">
+        <button class="primary-button" type="submit">Connect securely</button>
+      </form>
+      <p id="pairingError" class="error" role="alert"></p>
+    </section>
+
+    <section id="appView" class="hidden">
+      <section class="welcome">
+        <div>
+          <div class="eyebrow">YOUR PRIVATE INBOX</div>
+          <h1>Notifications</h1>
+          <p class="muted">Updates from your home AI server.</p>
+        </div>
+        <button id="refreshButton" class="secondary-button">↻ Refresh</button>
+      </section>
+
+      <section class="push-panel panel">
+        <div class="push-copy">
+          <span class="push-icon">⌁</span>
+          <div>
+            <strong id="pushTitle">Enable desktop notifications</strong>
+            <p id="pushDescription" class="muted">Receive alerts even when this app isn't open.</p>
+          </div>
+        </div>
+        <button id="enablePushButton" class="primary-button">Enable</button>
+      </section>
+
+      <div class="inbox-heading">
+        <div>
+          <h2>Recent activity</h2>
+          <span id="notificationCount" class="muted small">Loading…</span>
+        </div>
+        <button id="logoutButton" class="text-button">Disconnect</button>
+      </div>
+
+      <div id="notificationList" class="notification-list">
+        <div class="empty-state">Loading notifications…</div>
+      </div>
+
+      <footer>
+        <span>Private · Self-hosted · End-to-server encrypted transport</span>
+        <span id="lastUpdated"></span>
+      </footer>
+    </section>
+
+    <div id="toast" class="toast" role="status"></div>
+  </main>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
