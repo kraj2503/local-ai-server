@@ -11,9 +11,12 @@ class ChatRequest(BaseModel):
 
 
 class MemoryApprovalRequest(BaseModel):
+    id: UUID
     content: str
     category: str
-    reason: str
+    importance: float = Field(default=0.5, ge=0, le=1)
+    reason: str = ""
+
 
 
 class ChatResponse(BaseModel):

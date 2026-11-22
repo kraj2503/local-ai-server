@@ -3,6 +3,7 @@ from datetime import datetime
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -48,7 +49,23 @@ class Memory(Base):
         nullable=False,
         default=0.5,
     )
+    is_active: Mapped[bool] = mapped_column(
+    Boolean,
+    nullable=False,
+    default=True,
+    server_default="true",
+)
 
+    superseded_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("memories.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    superseded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     source_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("conversations.id", ondelete="SET NULL"),
@@ -71,4 +88,5 @@ class Memory(Base):
     __table_args__ = (
         Index("ix_memories_category", "category"),
         Index("ix_memories_source_conversation", "source_conversation_id"),
+        Index("ix_memories_is_active", "is_active"),
     )

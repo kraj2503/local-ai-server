@@ -18,6 +18,9 @@ from app.memory.policy import MemoryPolicy
 from app.schemas.memory_candidate import MemoryDecision
 from app.schemas.chat import MemoryApprovalRequest
 from app.services.memory_service import MemoryService
+from app.repositories.memory_approval_repository import (
+    MemoryApprovalRepository,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +54,7 @@ class ChatService:
         self.memory_extractor = memory_extractor
         self.memory_policy = memory_policy
         self.memory_service = memory_service
-
+        self.memory_approvals = MemoryApprovalRepository(session)
     async def _retrieve_relevant_memories(
         self,
         query: str,
@@ -117,15 +120,40 @@ class ChatService:
                     logger.info("Memory candidate blocked by policy.")
                     continue
 
+                
                 if decision == MemoryDecision.ASK:
-                    approval_requests.append(
-                        MemoryApprovalRequest(
+                    try:
+                        approval = await self.memory_approvals.create(
                             content=candidate.content,
                             category=candidate.category,
+                            importance=candidate.importance,
                             reason=reason,
+                            source_conversation_id=conversation_id,
                         )
-                    )
+
+                        await self.session.commit()
+
+                        approval_requests.append(
+                            MemoryApprovalRequest(
+                                id=approval.id,
+                                content=approval.content,
+                                category=approval.category,
+                                importance=approval.importance,
+                                reason=approval.reason,
+                            )
+                        )
+
+                        logger.info(
+                            "Created memory approval request: %s",
+                            approval.id,
+                        )
+
+                    except Exception:
+                        await self.session.rollback()
+                        logger.exception("Failed to create memory approval request.")
+
                     continue
+
 
                 if decision == MemoryDecision.SAVE:
                     try:
@@ -217,7 +245,7 @@ class ChatService:
         except Exception:
             await self.session.rollback()
             raise
-    
+
     def _build_messages(
     self,
     history: list[dict[str, str]],
@@ -413,8 +441,10 @@ class ChatService:
             for approval in approval_requests:
                 yield {
                     "event": "memory_approval",
+                    "id": str(approval.id),
                     "content": approval.content,
                     "category": approval.category,
+                    "importance": approval.importance,
                     "reason": approval.reason,
                 }
 
