@@ -5,6 +5,10 @@ from app.db.models.memory_approval import MemoryApproval
 from app.db.models.scheduled_job import ScheduledJob
 from app.db.models.job_execution import JobExecution
 
+from app.db.models.notification import Notification
+from app.db.models.push_subscription import PushSubscription
+from app.db.models.notification_delivery import NotificationDelivery
+
 __all__ = [
     "Conversation",
     "Message",
@@ -12,4 +16,7 @@ __all__ = [
     "MemoryApproval",
     "ScheduledJob",
     "JobExecution",
+    "Notification",
+    "PushSubscription",
+    "NotificationDelivery",
 ]

@@ -35,6 +35,29 @@ class Settings(BaseSettings):
     memory_extraction_model: str = "qwen2.5:3b"
     memory_extraction_temperature: float = 0.0
 
+    # Notification
+    # Web Push notifications
+    web_push_enabled: bool = False
+    vapid_public_key: str | None = None
+    vapid_private_key: SecretStr | None = None
+    vapid_subject: str = "mailto:admin@localhost"
+
+    notification_poll_interval: int = 5
+    notification_max_retries: int = 5
+
+    # Web Push notifications
+    web_push_enabled: bool = False
+    vapid_public_key: str | None = None
+    vapid_private_key: SecretStr | None = None
+    vapid_subject: str = "mailto:admin@localhost"
+
+    # Notification API authentication
+    notification_api_token: SecretStr | None = None
+
+    # Dispatcher
+    notification_poll_interval: int = 5
+    notification_max_retries: int = 5
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
