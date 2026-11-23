@@ -5,15 +5,72 @@ from app.schemas.memory_candidate import (
     MemoryDecision,
 )
 
+_TRIVIAL_EXACT = {
+    "hi",
+    "hello",
+    "hey",
+    "hello again",
+    "hi again",
+    "hey again",
+    "hello there",
+    "hi there",
+    "hey there",
+    "hello ai",
+    "hey ai",
+    "hi ai",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "how are you",
+    "how are you doing",
+    "what is up",
+    "whats up",
+    "what s up",
+    "thanks",
+    "thank you",
+    "thanks again",
+    "okay",
+    "ok",
+    "got it",
+    "understood",
+    "bye",
+    "goodbye",
+    "see you",
+    "see you later",
+}
+
+_TRIVIAL_WRAPPER = re.compile(
+    r"^(?:(?:the )?user "
+    r"(?:said|says|sent|wrote|typed|greeted with) )?"
+    r"(?:hi|hello|hey)"
+    r"(?: (?:again|there|ai|assistant))?$"
+)
+
+TEMPORARY_ACTION_PATTERNS = (
+    r"\bremind me\b",
+    r"\bnotify me\b",
+    r"\balert me\b",
+    r"\bin \d+\s+(?:minutes?|mins?|hours?|days?)\b",
+    r"\btomorrow at\b",
+    r"\bschedule\b",
+    r"\bset (?:a )?reminder\b",
+)
+
+def is_trivial_conversation(text: str) -> bool:
+    """Identify greetings and low-information social acknowledgements."""
+
+    normalized = re.sub(r"\s+", " ", text.casefold()).strip()
+    normalized = re.sub(r"[.!?,;:…]+$", "", normalized).strip()
+    normalized = re.sub(r"[\W_]+", " ", normalized).strip()
+
+    return (
+        normalized in _TRIVIAL_EXACT
+        or _TRIVIAL_WRAPPER.fullmatch(normalized) is not None
+    )
+
 
 class MemoryPolicy:
-    """
-    Application-enforced policy for long-term memory.
-
-    The extractor proposes candidates. This class independently
-    decides whether they can be saved, require approval, or must
-    be rejected.
-    """
+    """Application-enforced policy for durable long-term memories."""
 
     SAFE_CATEGORIES = {
         "general",
@@ -26,6 +83,7 @@ class MemoryPolicy:
         "skills",
         "technology",
     }
+
     SENSITIVE_CATEGORIES = {
         "health",
         "medical",
@@ -87,27 +145,37 @@ class MemoryPolicy:
                     "Content appears to contain a credential or secret.",
                 )
 
+        # Greetings and acknowledgements are not durable memories.
+        if is_trivial_conversation(content):
+            return (
+                MemoryDecision.BLOCK,
+                "Transient greeting or small talk is not long-term memory.",
+            )
+        if any(
+            re.search(pattern, candidate.content, re.IGNORECASE)
+            for pattern in TEMPORARY_ACTION_PATTERNS
+        ):
+            return MemoryDecision.BLOCK, "Temporary action, not durable memory."
+
         # Sensitive categories always require approval.
         if normalized_category in self.SENSITIVE_CATEGORIES:
             return (
                 MemoryDecision.ASK,
                 "This memory belongs to a sensitive information category.",
             )
+
         if normalized_category not in self.SAFE_CATEGORIES:
             return (
                 MemoryDecision.ASK,
                 "Unrecognized memory category requires approval.",
             )
 
-        # Sensitive information requires approval even if
-        # the extractor incorrectly labels it as ordinary.
         if any(term in normalized_content for term in self.SENSITIVE_TERMS):
             return (
                 MemoryDecision.ASK,
                 "This memory may contain sensitive personal information.",
             )
 
-        # Respect the extractor's conservative decisions.
         if candidate.decision == MemoryDecision.BLOCK:
             return (
                 MemoryDecision.BLOCK,

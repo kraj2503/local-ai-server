@@ -16,16 +16,20 @@ class OllamaProvider:
         self,
         model: str,
         temperature: float,
-        reasoning: bool,
+        reasoning: bool | str,
+        num_predict: int | None = None,
     ) -> ChatOllama:
         return ChatOllama(
             base_url=self.base_url,
             model=model,
             temperature=temperature,
             reasoning=reasoning,
+            num_predict=(
+                num_predict if num_predict is not None else self.settings.num_predict
+            ),
         )
 
-    def _get_reasoning(self, model: str) -> bool:
+    def _get_reasoning(self, model: str) -> bool | str:
         return self.settings.model_reasoning.get(model, False)
 
     async def generate(
@@ -34,15 +38,31 @@ class OllamaProvider:
         *,
         model: str,
         temperature: float,
+        reasoning: bool | str | None = None,
+        num_predict: int | None = None,
     ) -> str:
-        reasoning = self._get_reasoning(model)
-        llm = self._get_model(model, temperature, reasoning)
+        selected_reasoning = (
+            reasoning if reasoning is not None else self._get_reasoning(model)
+        )
+        llm = self._get_model(
+            model, temperature, selected_reasoning, num_predict
+        )
 
         try:
             response = await llm.ainvoke(messages)
 
             if not isinstance(response.content, str):
-                raise LLMGenerationError("Expected a text response")
+                raise LLMGenerationError("Ollama returned a non-text response")
+
+            answer = response.content.strip()
+
+            if not answer:
+                metadata = response.response_metadata or {}
+                reason = metadata.get("done_reason", "unknown")
+
+                raise LLMGenerationError(
+                    f"Ollama returned an empty answer. " f"Completion reason: {reason}"
+                )
 
             return response.content
 
@@ -57,18 +77,23 @@ class OllamaProvider:
         *,
         model: str,
         temperature: float,
+        reasoning: bool | str | None = None,
+        num_predict: int | None = None,
     ) -> AsyncIterator[dict[str, str]]:
-        reasoning = self._get_reasoning(model)
-        llm = self._get_model(model, temperature, reasoning)
+        selected_reasoning = (
+            reasoning if reasoning is not None else self._get_reasoning(model)
+        )
+        llm = self._get_model(
+            model, temperature, selected_reasoning, num_predict
+        )
+
+        answer_parts: list[str] = []
 
         try:
             async for chunk in llm.astream(messages):
+                additional_kwargs = chunk.additional_kwargs or {}
 
-                reasoning_content = (
-                    chunk.additional_kwargs.get("reasoning_content")
-                    if chunk.additional_kwargs
-                    else None
-                )
+                reasoning_content = additional_kwargs.get("reasoning_content")
 
                 if isinstance(reasoning_content, str) and reasoning_content:
                     yield {
@@ -77,10 +102,19 @@ class OllamaProvider:
                     }
 
                 if isinstance(chunk.content, str) and chunk.content:
+                    answer_parts.append(chunk.content)
+
                     yield {
                         "type": "token",
                         "content": chunk.content,
                     }
 
+            if not "".join(answer_parts).strip():
+                raise LLMGenerationError(
+                        "Ollama completed without generating a final answer"
+                    )
+
+        except LLMGenerationError:
+            raise
         except Exception as exc:
             raise LLMGenerationError("Ollama streaming failed") from exc

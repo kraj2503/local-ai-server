@@ -19,6 +19,24 @@ from app.schemas.push_subscription import (
     PushSubscriptionResponse,
 )
 from app.services.notification_service import NotificationService
+import json
+from app.api.routes.chat import handle_chat_action
+from fastapi import Query, status
+from fastapi.responses import StreamingResponse
+
+from app.api.dependencies import (
+    get_chat_service,
+    get_conversation_service,
+)
+from app.schemas.chat import ChatRequest, ChatResponse
+from app.schemas.conversation import ConversationListResponse
+from app.services.chat_service import ChatService
+from app.services.conversation_service import ConversationService
+from app.schemas.model import ModelListResponse
+from app.services.model_service import (
+    ModelDiscoveryError,
+    ModelService,
+)
 
 router = APIRouter(prefix="/pwa", tags=["PWA"])
 
@@ -187,3 +205,161 @@ async def unregister_subscription(
         raise HTTPException(status_code=404, detail="Subscription not found.")
 
     return {"status": "deactivated"}
+
+
+# ---------------------------------------------------------------------------
+# Authenticated chat API
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/chat",
+    response_model=ChatResponse,
+    dependencies=[Depends(require_pwa_session)],
+)
+
+
+@router.post(
+    "/chat",
+    response_model=ChatResponse,
+    dependencies=[Depends(require_pwa_session)],
+)
+async def pwa_chat(
+    payload: ChatRequest,
+    request: Request,
+    service: ChatService = Depends(get_chat_service),
+):
+    verify_same_origin(request)
+
+    action_response = await handle_chat_action(payload, service)
+
+    if action_response is not None:
+        return action_response
+
+    return await service.process_chat(payload)
+
+
+@router.post(
+    "/chat/stream",
+    dependencies=[Depends(require_pwa_session)],
+)
+@router.post(
+    "/chat/stream",
+    dependencies=[Depends(require_pwa_session)],
+)
+async def pwa_stream_chat(
+    payload: ChatRequest,
+    request: Request,
+    service: ChatService = Depends(get_chat_service),
+):
+    verify_same_origin(request)
+
+    action_response = await handle_chat_action(payload, service)
+
+    if action_response is not None:
+
+        async def action_event_generator():
+            yield (
+                "event: token\n"
+                f"data: {json.dumps({'token': action_response.message, 'content': action_response.message})}\n\n"
+            )
+
+            yield (
+                "event: done\n"
+                f"data: {json.dumps(action_response.model_dump(mode='json'))}\n\n"
+            )
+
+        return StreamingResponse(
+            action_event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "Connection": "keep-alive",
+            },
+        )
+
+    async def event_generator():
+        async for event in service.stream_chat(payload):
+            event_name = event["event"]
+            event_payload = {
+                key: value for key, value in event.items() if key != "event"
+            }
+
+            yield (f"event: {event_name}\n" f"data: {json.dumps(event_payload)}\n\n")
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+@router.get(
+    "/models",
+    response_model=ModelListResponse,
+    dependencies=[Depends(require_pwa_session)],
+    )
+async def pwa_list_models():
+        settings = get_settings()
+        service = ModelService(settings)
+
+        try:
+            return await service.list_models()
+
+        except ModelDiscoveryError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=str(exc),
+            ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Authenticated conversation API
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/conversations",
+    response_model=ConversationListResponse,
+    dependencies=[Depends(require_pwa_session)],
+)
+async def pwa_list_conversations(
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    service: ConversationService = Depends(get_conversation_service),
+):
+    return await service.list_conversations(
+        offset=offset,
+        limit=limit,
+    )
+
+
+@router.get(
+    "/conversations/{conversation_id}",
+    dependencies=[Depends(require_pwa_session)],
+)
+async def pwa_get_conversation(
+    conversation_id: UUID,
+    service: ConversationService = Depends(get_conversation_service),
+):
+    return await service.get_conversation(conversation_id)
+
+
+@router.delete(
+    "/conversations/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_pwa_session)],
+)
+async def pwa_delete_conversation(
+    conversation_id: UUID,
+    request: Request,
+    service: ConversationService = Depends(get_conversation_service),
+):
+    verify_same_origin(request)
+    await service.delete_conversation(conversation_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -14,7 +14,10 @@ from app.services.exceptions import ConversationNotFoundError
 
 import logging
 from app.memory.extractor import MemoryExtractor
-from app.memory.policy import MemoryPolicy
+from app.memory.policy import (
+    MemoryPolicy,
+    is_trivial_conversation,
+)
 from app.schemas.memory_candidate import MemoryDecision
 from app.schemas.chat import MemoryApprovalRequest
 from app.services.memory_service import MemoryService
@@ -55,12 +58,20 @@ class ChatService:
         self.memory_policy = memory_policy
         self.memory_service = memory_service
         self.memory_approvals = MemoryApprovalRepository(session)
+   
     async def _retrieve_relevant_memories(
         self,
         query: str,
     ) -> list[dict[str, str | float]]:
 
         if self.memory_service is None:
+            return []
+
+        # Greetings and acknowledgements do not need personal memory context.
+        if is_trivial_conversation(query):
+            logger.debug(
+                "Skipping memory retrieval for trivial conversation."
+            )
             return []
 
         try:
@@ -120,7 +131,6 @@ class ChatService:
                     logger.info("Memory candidate blocked by policy.")
                     continue
 
-                
                 if decision == MemoryDecision.ASK:
                     try:
                         approval = await self.memory_approvals.create(
@@ -154,7 +164,6 @@ class ChatService:
 
                     continue
 
-
                 if decision == MemoryDecision.SAVE:
                     try:
                         await self.memory_service.save_memory(
@@ -174,19 +183,68 @@ class ChatService:
 
         return approval_requests, memories_saved
 
+    def _resolve_generation_settings(
+        self,
+        request: ChatRequest,
+        conversation,
+    ) -> dict[str, bool | str | float | int]:
+        """Resolve request overrides against saved settings and app defaults."""
+
+        previous_model = conversation.model or self.settings.default_model
+        model = request.model or previous_model
+        model_changed = model != previous_model
+
+        temperature = (
+            request.temperature
+            if request.temperature is not None
+            else (
+                conversation.temperature
+                if conversation.temperature is not None
+                else self.settings.default_temperature
+            )
+        )
+
+        configured_reasoning = getattr(self.settings, "model_reasoning", {})
+        reasoning = (
+            request.reasoning
+            if request.reasoning is not None
+            else (
+                configured_reasoning.get(model, False)
+                if model_changed or conversation.reasoning is None
+                else conversation.reasoning
+            )
+        )
+
+        num_predict = (
+            request.num_predict
+            if request.num_predict is not None
+            else (
+                conversation.num_predict
+                if conversation.num_predict is not None
+                else getattr(self.settings, "num_predict", 2048)
+            )
+        )
+
+        return {
+            "model": model,
+            "temperature": temperature,
+            "reasoning": reasoning,
+            "num_predict": num_predict,
+        }
+
     async def _save_user_message(
         self,
         request: ChatRequest,
-    ) -> tuple[UUID, list[dict[str, str]]]:
+    ) -> tuple[UUID, list[dict[str, str]], dict[str, bool | str | float | int]]:
+        """Load/create a conversation and persist its effective generation settings."""
 
         try:
-            history = []
+            history: list[dict[str, str]] = []
 
             if request.conversation_id is None:
                 conversation = await self.conversations.create(
                     title=request.message[:80]
                 )
-
             else:
                 conversation = await self.conversations.get_by_id(
                     request.conversation_id
@@ -198,28 +256,29 @@ class ChatService:
                 previous_messages = await self.messages.list_by_conversation(
                     conversation.id
                 )
-
                 history = [
-                    {
-                        "role": message.role,
-                        "content": message.content,
-                    }
+                    {"role": message.role, "content": message.content}
                     for message in previous_messages
                 ]
+
+            generation_settings = self._resolve_generation_settings(
+                request, conversation
+            )
+            conversation.model = generation_settings["model"]
+            conversation.temperature = generation_settings["temperature"]
+            conversation.reasoning = generation_settings["reasoning"]
+            conversation.num_predict = generation_settings["num_predict"]
 
             await self.messages.create(
                 conversation_id=conversation.id,
                 role="user",
                 content=request.message,
             )
-
             await self.conversations.touch(conversation.id)
-
-            conversation_id = conversation.id
 
             await self.session.commit()
 
-            return conversation_id, history
+            return conversation.id, history, generation_settings
 
         except Exception:
             await self.session.rollback()
@@ -290,15 +349,13 @@ class ChatService:
         request: ChatRequest,
     ) -> ChatResponse:
 
-        conversation_id, history = await self._save_user_message(request)
-
-        model = request.model or self.settings.default_model
-
-        temperature = (
-            request.temperature
-            if request.temperature is not None
-            else self.settings.default_temperature
+        conversation_id, history, generation_settings = (
+            await self._save_user_message(request)
         )
+        model = str(generation_settings["model"])
+        temperature = float(generation_settings["temperature"])
+        reasoning = generation_settings["reasoning"]
+        num_predict = int(generation_settings["num_predict"])
 
         relevant_memories = await self._retrieve_relevant_memories(
             request.message
@@ -315,6 +372,8 @@ class ChatService:
             messages,
             model=model,
             temperature=temperature,
+            reasoning=reasoning,
+            num_predict=num_predict,
         )
 
         await self._save_assistant_message(
@@ -343,15 +402,13 @@ class ChatService:
         request: ChatRequest,
     ) -> AsyncIterator[dict]:
 
-        conversation_id, history = await self._save_user_message(request)
-
-        model = request.model or self.settings.default_model
-
-        temperature = (
-            request.temperature
-            if request.temperature is not None
-            else self.settings.default_temperature
+        conversation_id, history, generation_settings = (
+            await self._save_user_message(request)
         )
+        model = str(generation_settings["model"])
+        temperature = float(generation_settings["temperature"])
+        reasoning = generation_settings["reasoning"]
+        num_predict = int(generation_settings["num_predict"])
         relevant_memories = await self._retrieve_relevant_memories(
             request.message
         )
@@ -376,12 +433,14 @@ class ChatService:
                 messages,
                 model=model,
                 temperature=temperature,
+                reasoning=reasoning,
+                num_predict=num_predict,
             ):
                 chunk_type = chunk["type"]
                 content = chunk["content"]
 
-                # Never send raw internal reasoning to the UI.
-                # Show a useful status instead.
+                # Forward model reasoning separately from final answer tokens.
+                # The frontend renders this in its dedicated thinking section.
                 if chunk_type == "thinking":
                     thinking_parts.append(content)
 
@@ -416,6 +475,13 @@ class ChatService:
             return
 
         generated_message = "".join(answer_parts)
+
+        if not generated_message.strip():
+            yield {
+                "event": "error",
+                "message": "The model did not produce a final answer. Please try again.",
+            }
+            return
 
         memories_saved = 0
 

@@ -1,11 +1,12 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10131b">
-  <meta name="description" content="Private notifications from your local AI server.">
-  <title>Home AI · Notifications</title>
+  <meta name="description" content="Your private, self-hosted AI assistant.">
+  <title>Home AI · Personal Assistant</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
@@ -20,62 +21,333 @@
           <small>PERSONAL SERVER</small>
         </span>
       </a>
+
       <div class="header-actions">
-        <span id="connectionStatus" class="status"><i></i> Connecting</span>
-        <button id="installButton" class="icon-button hidden" aria-label="Install app" title="Install app">↓</button>
+        <span id="connectionStatus" class="status">
+          <i></i> Connecting
+        </span>
+        <button
+          id="installButton"
+          class="icon-button hidden"
+          aria-label="Install app"
+          title="Install app"
+        >↓</button>
       </div>
     </header>
 
+    <!-- Device pairing -->
     <section id="pairingView" class="panel auth-panel hidden">
       <div class="eyebrow">PRIVATE ACCESS</div>
       <h1>Connect your device.</h1>
-      <p class="muted">Enter the pairing code generated on your home server. It will only be used to establish a secure browser session.</p>
+      <p class="muted">
+        Enter the pairing code generated on your home server.
+        It will only be used to establish a secure browser session.
+      </p>
+
       <form id="pairingForm">
         <label for="pairingCode">Pairing code</label>
-        <input id="pairingCode" type="password" autocomplete="off"
-               placeholder="Paste your pairing code" required minlength="16">
-        <button class="primary-button" type="submit">Connect securely</button>
+        <input
+          id="pairingCode"
+          type="password"
+          autocomplete="off"
+          placeholder="Paste your pairing code"
+          required
+          minlength="16"
+        >
+        <button class="primary-button" type="submit">
+          Connect securely
+        </button>
       </form>
+
       <p id="pairingError" class="error" role="alert"></p>
     </section>
 
+    <!-- Main application -->
     <section id="appView" class="hidden">
-      <section class="welcome">
-        <div>
-          <div class="eyebrow">YOUR PRIVATE INBOX</div>
-          <h1>Notifications</h1>
-          <p class="muted">Updates from your home AI server.</p>
+
+      <!-- Application navigation -->
+      <nav class="app-nav" aria-label="Main navigation">
+        <button
+          class="nav-button active"
+          data-view="chat"
+          type="button"
+        >
+          <span>✳</span> Chat
+        </button>
+
+        <button
+          class="nav-button"
+          data-view="inbox"
+          type="button"
+        >
+          <span>⌁</span> Inbox
+        </button>
+
+        <button
+          id="logoutButton"
+          class="text-button nav-logout"
+          type="button"
+        >
+          Disconnect
+        </button>
+      </nav>
+
+      <!-- Chat -->
+      <section id="chatView">
+        <div class="chat-layout">
+
+          <!-- Conversation sidebar -->
+          <aside class="chat-sidebar">
+            <button
+              id="newChatButton"
+              class="primary-button new-chat-button"
+              type="button"
+            >
+              + New chat
+            </button>
+
+            <div class="sidebar-heading">
+              <h2>Conversations</h2>
+              <button
+                id="refreshConversationsButton"
+                class="text-button"
+                type="button"
+                title="Refresh conversations"
+              >
+                ↻
+              </button>
+            </div>
+
+            <div
+              id="conversationList"
+              class="conversation-list"
+            >
+              <div class="empty-state">Loading conversations…</div>
+            </div>
+          </aside>
+
+          <!-- Chat workspace -->
+          <section class="chat-main">
+
+            <header class="chat-heading">
+              <div>
+                <div class="eyebrow">PRIVATE AI ASSISTANT</div>
+                <h1 id="chatTitle">New conversation</h1>
+                <p class="muted small">
+                  Powered by your local inference server
+                </p>
+              </div>
+
+              <span id="chatStatus" class="chat-status">
+                <i></i> Ready
+              </span>
+            </header>
+
+            <!-- Generation settings -->
+            <section class="generation-settings">
+              <details id="generationSettingsDetails">
+                <summary>
+                  <span class="settings-summary-title">
+                    ⚙ Generation settings
+                  </span>
+                  <span
+                    id="generationSettingsSummary"
+                    class="settings-summary-value"
+                  >
+                    Loading models…
+                  </span>
+                </summary>
+
+                <div class="generation-settings-grid">
+                  <div class="setting-field">
+                    <label for="modelSelect">Model</label>
+                    <select id="modelSelect">
+                      <option value="">Loading models…</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-field">
+                    <label for="reasoningSelect">Thinking level</label>
+                    <select id="reasoningSelect">
+                      <option value="off">Off</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                    <small id="reasoningHelp">
+                      Select a reasoning level.
+                    </small>
+                  </div>
+
+                  <div class="setting-field">
+                    <label for="temperatureInput">
+                      Temperature
+                      <strong id="temperatureValue">0.7</strong>
+                    </label>
+                    <input
+                      id="temperatureInput"
+                      type="range"
+                      min="0"
+                      max="2"
+                      step="0.1"
+                      value="0.7"
+                    >
+                    <small>Lower is more deterministic.</small>
+                  </div>
+
+                  <div class="setting-field">
+                    <label for="numPredictInput">
+                      Maximum output tokens
+                    </label>
+                    <input
+                      id="numPredictInput"
+                      type="number"
+                      min="1"
+                      max="8192"
+                      step="128"
+                      value="2048"
+                    >
+                    <small>Maximum generated response length.</small>
+                  </div>
+                </div>
+              </details>
+            </section>
+
+            <!-- Message history -->
+
+            <!-- Message history -->
+            <div
+              id="chatMessages"
+              class="chat-messages"
+              aria-live="polite"
+              aria-relevant="additions text"
+            >
+              <div class="chat-welcome">
+                <div class="welcome-mark">H</div>
+                <h2>How can I help?</h2>
+                <p>
+                  Your private assistant, running on your own hardware.
+                </p>
+              </div>
+            </div>
+
+            <!-- Thinking panel -->
+            <section
+              id="thinkingPanel"
+              class="thinking-panel hidden"
+            >
+              <details>
+                <summary>
+                  <span class="thinking-indicator"></span>
+                  Model thinking
+                  <span class="thinking-hint">Live</span>
+                </summary>
+
+                <pre id="thinkingContent"></pre>
+              </details>
+            </section>
+
+            <!-- Composer -->
+            <form id="chatForm" class="chat-composer">
+              <textarea
+                id="chatInput"
+                rows="2"
+                maxlength="10000"
+                placeholder="Message your assistant…"
+                required
+              ></textarea>
+
+              <div class="composer-actions">
+                <span class="muted small composer-hint">
+                  Enter to send · Shift + Enter for newline
+                </span>
+
+                <div class="composer-buttons">
+                  <button
+                    id="stopButton"
+                    class="secondary-button stop-button hidden"
+                    type="button"
+                  >
+                    Stop
+                  </button>
+
+                  <button
+                    id="sendButton"
+                    class="primary-button send-button"
+                    type="submit"
+                  >
+                    Send ↑
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <div class="chat-disclaimer">
+              Home AI · Private · Self-hosted
+            </div>
+          </section>
         </div>
-        <button id="refreshButton" class="secondary-button">↻ Refresh</button>
       </section>
 
-      <section class="push-panel panel">
-        <div class="push-copy">
-          <span class="push-icon">⌁</span>
+      <!-- Inbox -->
+      <section id="inboxView" class="hidden">
+
+        <section class="welcome">
           <div>
-            <strong id="pushTitle">Enable desktop notifications</strong>
-            <p id="pushDescription" class="muted">Receive alerts even when this app isn't open.</p>
+            <div class="eyebrow">YOUR PRIVATE INBOX</div>
+            <h1>Notifications</h1>
+            <p class="muted">
+              Updates from your home AI server.
+            </p>
+          </div>
+
+          <button id="refreshButton" class="secondary-button" type="button">
+            ↻ Refresh
+          </button>
+        </section>
+
+        <section class="push-panel panel">
+          <div class="push-copy">
+            <span class="push-icon">⌁</span>
+            <div>
+              <strong id="pushTitle">
+                Enable desktop notifications
+              </strong>
+              <p id="pushDescription" class="muted">
+                Receive alerts even when this app isn't open.
+              </p>
+            </div>
+          </div>
+
+          <button
+            id="enablePushButton"
+            class="primary-button"
+            type="button"
+          >
+            Enable
+          </button>
+        </section>
+
+        <div class="inbox-heading">
+          <div>
+            <h2>Recent activity</h2>
+            <span id="notificationCount" class="muted small">
+              Loading…
+            </span>
           </div>
         </div>
-        <button id="enablePushButton" class="primary-button">Enable</button>
-      </section>
 
-      <div class="inbox-heading">
-        <div>
-          <h2>Recent activity</h2>
-          <span id="notificationCount" class="muted small">Loading…</span>
+        <div id="notificationList" class="notification-list">
+          <div class="empty-state">Loading notifications…</div>
         </div>
-        <button id="logoutButton" class="text-button">Disconnect</button>
-      </div>
 
-      <div id="notificationList" class="notification-list">
-        <div class="empty-state">Loading notifications…</div>
-      </div>
-
-      <footer>
-        <span>Private · Self-hosted · End-to-server encrypted transport</span>
-        <span id="lastUpdated"></span>
-      </footer>
+        <footer>
+          <span>
+            Private · Self-hosted · Encrypted transport
+          </span>
+          <span id="lastUpdated"></span>
+        </footer>
+      </section>
     </section>
 
     <div id="toast" class="toast" role="status"></div>

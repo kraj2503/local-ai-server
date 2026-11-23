@@ -21,15 +21,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
-    model_reasoning: dict[str, bool] = {
-        "qwen3.5:4b": True,
-        "qwen2.5:3b": False,
-        "llama3:8b": False,
+    model_reasoning: dict[str, bool | str] = {
+    "qwen3.5:4b": "low",
+    "qwen2.5:3b": False,
+    "llama3:8b": False,
     }
+
+    num_predict: int = Field(default=2048, ge=1, le=8192)
     embedding_model: str = "nomic-embed-text"
     embedding_dimensions: int = 768
     memory_top_k: int = 5
-    memory_min_similarity: float = 0.40
+    memory_min_similarity: float = 0.55
     # Automatic memory extraction
     memory_extraction_enabled: bool = True
     memory_extraction_model: str = "qwen2.5:3b"
@@ -45,11 +47,6 @@ class Settings(BaseSettings):
     notification_poll_interval: int = 5
     notification_max_retries: int = 5
 
-    # Web Push notifications
-    web_push_enabled: bool = False
-    vapid_public_key: str | None = None
-    vapid_private_key: SecretStr | None = None
-    vapid_subject: str = "mailto:admin@localhost"
 
     # Notification API authentication
     notification_api_token: SecretStr | None = None

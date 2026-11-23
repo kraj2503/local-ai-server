@@ -18,6 +18,10 @@ class ConversationResponse(BaseModel):
     title: str | None
     created_at: datetime
     updated_at: datetime
+    model: str | None = None
+    temperature: float | None = None
+    reasoning: bool | str | None = None
+    num_predict: int | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

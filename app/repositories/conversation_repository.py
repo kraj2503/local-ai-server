@@ -14,8 +14,19 @@ class ConversationRepository:
     async def create(
         self,
         title: str | None = None,
+        *,
+        model: str | None = None,
+        temperature: float | None = None,
+        reasoning: bool | str | None = None,
+        num_predict: int | None = None,
     ) -> Conversation:
-        conversation = Conversation(title=title)
+        conversation = Conversation(
+            title=title,
+            model=model,
+            temperature=temperature,
+            reasoning=reasoning,
+            num_predict=num_predict,
+        )
 
         self.session.add(conversation)
         await self.session.flush()

@@ -12,6 +12,8 @@ class MockLLMProvider:
         *,
         model: str,
         temperature: float,
+        reasoning: bool | str | None = None,
+        num_predict: int | None = None,
     ) -> str:
         user_message = self._get_latest_user_message(messages)
         return f"Mock AI response to: {user_message}"
@@ -22,11 +24,15 @@ class MockLLMProvider:
         *,
         model: str,
         temperature: float,
+        reasoning: bool | str | None = None,
+        num_predict: int | None = None,
     ) -> AsyncIterator[dict[str, str]]:
         response = await self.generate(
             messages,
             model=model,
             temperature=temperature,
+            reasoning=reasoning,
+            num_predict=num_predict,
         )
 
         for word in response.split(" "):

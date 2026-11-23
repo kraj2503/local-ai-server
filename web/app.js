@@ -1,23 +1,56 @@
+"use strict";
 
 const API = "/pwa";
-
 const $ = (id) => document.getElementById(id);
 
+// ---------------------------------------------------------------------------
+// Application state
+// ---------------------------------------------------------------------------
+
 let notifications = [];
+let conversations = [];
+
+let activeConversationId = null;
+let chatAbortController = null;
+let isGenerating = false;
+
 let serviceWorkerRegistration = null;
 let deferredInstallPrompt = null;
 let refreshInterval = null;
+let availableModels = [];
+
+let defaultGenerationSettings = {
+  model: null,
+  temperature: 0.7,
+  reasoning: "off",
+  num_predict: 2048,
+};
+
+// ---------------------------------------------------------------------------
+// Shared utilities
+// ---------------------------------------------------------------------------
 
 function toast(message) {
   const element = $("toast");
   element.textContent = message;
   element.classList.add("show");
-  setTimeout(() => element.classList.remove("show"), 2800);
+
+  setTimeout(() => {
+    element.classList.remove("show");
+  }, 2800);
 }
 
 function setConnection(online, label) {
   const element = $("connectionStatus");
+
   element.classList.toggle("offline", !online);
+  element.innerHTML = `<i></i> ${label}`;
+}
+
+function setChatStatus(label, isError = false) {
+  const element = $("chatStatus");
+
+  element.classList.toggle("error", isError);
   element.innerHTML = `<i></i> ${label}`;
 }
 
@@ -56,22 +89,253 @@ async function api(path, options = {}) {
   return result;
 }
 
+// ---------------------------------------------------------------------------
+// Model discovery and generation settings
+// ---------------------------------------------------------------------------
+
+function normalizeReasoning(value) {
+  if (value === true) return "low";
+  if (value === false || value == null) return "off";
+
+  return ["low", "medium", "high"].includes(value) ? value : "off";
+}
+
+function selectedModelInfo() {
+  return availableModels.find((model) => model.name === $("modelSelect").value);
+}
+
+function updateReasoningAvailability() {
+  const model = selectedModelInfo();
+  const select = $("reasoningSelect");
+  const supported = Boolean(model?.supports_thinking);
+
+  select.disabled = !supported || isGenerating;
+
+  $("reasoningHelp").textContent = supported
+    ? "Control how much reasoning the model uses."
+    : "Thinking controls are unavailable for this model.";
+
+  if (!supported) {
+    select.value = "off";
+  }
+}
+
+function updateGenerationSummary() {
+  const modelName = $("modelSelect").value || "Server default";
+  const reasoning = $("reasoningSelect").value;
+
+  $("generationSettingsSummary").textContent =
+    `${modelName} · Thinking ${reasoning}`;
+}
+
+function applyGenerationSettings(settings = {}) {
+  if (!availableModels.length) return;
+
+  const requestedModel = settings.model || defaultGenerationSettings.model;
+
+  const modelExists = availableModels.some(
+    (model) => model.name === requestedModel,
+  );
+
+  const selectedModel = modelExists
+    ? requestedModel
+    : defaultGenerationSettings.model;
+
+  $("modelSelect").value = selectedModel;
+
+  if (settings.model && !modelExists) {
+    toast(`Model ${settings.model} is not installed. Using the default model.`);
+  }
+
+  const temperature = Number(
+    settings.temperature ?? defaultGenerationSettings.temperature,
+  );
+
+  $("temperatureInput").value = Math.min(
+    2,
+    Math.max(0, Number.isFinite(temperature) ? temperature : 0.7),
+  );
+
+  $("temperatureValue").textContent = Number(
+    $("temperatureInput").value,
+  ).toFixed(1);
+
+  const numPredict = Number(
+    settings.num_predict ?? defaultGenerationSettings.num_predict,
+  );
+
+  $("numPredictInput").value = Math.min(
+    8192,
+    Math.max(1, Number.isFinite(numPredict) ? numPredict : 2048),
+  );
+
+  const model = selectedModelInfo();
+
+  const reasoningValue =
+    settings.reasoning !== undefined && settings.reasoning !== null
+      ? settings.reasoning
+      : model?.default_reasoning;
+
+  $("reasoningSelect").value = normalizeReasoning(reasoningValue);
+
+  updateReasoningAvailability();
+  updateGenerationSummary();
+}
+
+function readGenerationSettings() {
+  if (!availableModels.length) {
+    return {};
+  }
+
+  const reasoning = $("reasoningSelect").value;
+
+  return {
+    model: $("modelSelect").value,
+    temperature: Number($("temperatureInput").value),
+    reasoning: reasoning === "off" ? false : reasoning,
+    num_predict: Math.min(
+      8192,
+      Math.max(1, Number.parseInt($("numPredictInput").value, 10) || 2048),
+    ),
+  };
+}
+
+async function loadModels() {
+  const select = $("modelSelect");
+
+  try {
+    const result = await api("/models");
+
+    availableModels = (result.models || []).filter(
+      (model) => !model.is_embedding,
+    );
+
+    select.replaceChildren();
+
+    for (const model of availableModels) {
+      const option = document.createElement("option");
+      option.value = model.name;
+      option.textContent = model.name;
+      select.append(option);
+    }
+
+    if (!availableModels.length) {
+      throw new Error("No chat models are installed in Ollama.");
+    }
+
+    const configuredDefault = result.default_model;
+
+    const defaultModel = availableModels.some(
+      (model) => model.name === configuredDefault,
+    )
+      ? configuredDefault
+      : availableModels[0].name;
+
+    const defaultModelInfo = availableModels.find(
+      (model) => model.name === defaultModel,
+    );
+
+    defaultGenerationSettings = {
+      model: defaultModel,
+      temperature: result.default_temperature ?? 0.7,
+      reasoning: normalizeReasoning(defaultModelInfo?.default_reasoning),
+      num_predict: result.default_num_predict ?? 2048,
+    };
+
+    select.disabled = false;
+
+    applyGenerationSettings(defaultGenerationSettings);
+  } catch (error) {
+    availableModels = [];
+
+    select.replaceChildren();
+
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "Models unavailable";
+    select.append(option);
+    select.disabled = true;
+
+    $("reasoningSelect").disabled = true;
+
+    $("generationSettingsSummary").textContent = "Using server defaults";
+
+    toast(`Could not load models: ${error.message}`);
+  }
+}
+
+// Model selection changes the model's default reasoning level.
+$("modelSelect").addEventListener("change", () => {
+  const model = selectedModelInfo();
+
+  $("reasoningSelect").value = normalizeReasoning(model?.default_reasoning);
+
+  updateReasoningAvailability();
+  updateGenerationSummary();
+});
+
+$("reasoningSelect").addEventListener("change", updateGenerationSummary);
+
+$("temperatureInput").addEventListener("input", () => {
+  $("temperatureValue").textContent = Number(
+    $("temperatureInput").value,
+  ).toFixed(1);
+});
+
+$("numPredictInput").addEventListener("change", () => {
+  const value = Number.parseInt($("numPredictInput").value, 10);
+
+  $("numPredictInput").value = Math.min(
+    8192,
+    Math.max(1, Number.isFinite(value) ? value : 2048),
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Application visibility and navigation
+// ---------------------------------------------------------------------------
+
 function showPairing() {
   $("pairingView").classList.remove("hidden");
   $("appView").classList.add("hidden");
+
   setConnection(false, "Not paired");
 
   if (refreshInterval) {
     clearInterval(refreshInterval);
     refreshInterval = null;
   }
+
+  if (chatAbortController) {
+    chatAbortController.abort();
+  }
 }
 
 function showApp() {
   $("pairingView").classList.add("hidden");
   $("appView").classList.remove("hidden");
+
   setConnection(true, "Connected");
 }
+
+function switchView(view) {
+  $("chatView").classList.toggle("hidden", view !== "chat");
+  $("inboxView").classList.toggle("hidden", view !== "inbox");
+
+  document.querySelectorAll(".nav-button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.view === view);
+  });
+}
+
+document.querySelectorAll(".nav-button").forEach((button) => {
+  button.addEventListener("click", () => {
+    switchView(button.dataset.view);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Pairing
+// ---------------------------------------------------------------------------
 
 $("pairingForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -79,6 +343,7 @@ $("pairingForm").addEventListener("submit", async (event) => {
   const button = event.submitter;
   const input = $("pairingCode");
   const error = $("pairingError");
+
   const pairingCode = input.value.trim();
 
   error.textContent = "";
@@ -88,12 +353,16 @@ $("pairingForm").addEventListener("submit", async (event) => {
   try {
     await api("/auth/pair", {
       method: "POST",
-      body: JSON.stringify({ pairing_code: pairingCode }),
+      body: JSON.stringify({
+        pairing_code: pairingCode,
+      }),
     });
 
     input.value = "";
+
     showApp();
     await initializeApp();
+
     toast("Device paired successfully.");
   } catch (err) {
     error.textContent = err.message;
@@ -103,11 +372,18 @@ $("pairingForm").addEventListener("submit", async (event) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
 async function loadNotifications() {
   try {
     notifications = await api("/notifications?limit=100&offset=0");
+
     renderNotifications();
+
     setConnection(true, "Connected");
+
     $("lastUpdated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
   } catch (err) {
     if (!err.message.includes("session")) {
@@ -119,6 +395,7 @@ async function loadNotifications() {
 
 function renderNotifications() {
   const list = $("notificationList");
+
   const unread = notifications.filter((item) => !item.read_at).length;
 
   $("notificationCount").textContent =
@@ -165,9 +442,14 @@ function renderNotifications() {
 
     if (!item.read_at) {
       const readButton = document.createElement("button");
+
       readButton.className = "read-button";
       readButton.textContent = "Mark as read";
-      readButton.addEventListener("click", () => markAsRead(item.id));
+
+      readButton.addEventListener("click", () => {
+        markAsRead(item.id);
+      });
+
       meta.append(readButton);
     }
 
@@ -184,7 +466,10 @@ async function markAsRead(id) {
     });
 
     const item = notifications.find((entry) => entry.id === id);
-    if (item) item.read_at = new Date().toISOString();
+
+    if (item) {
+      item.read_at = new Date().toISOString();
+    }
 
     renderNotifications();
   } catch (err) {
@@ -192,11 +477,19 @@ async function markAsRead(id) {
   }
 }
 
+$("refreshButton").addEventListener("click", loadNotifications);
+
+// ---------------------------------------------------------------------------
+// Web Push
+// ---------------------------------------------------------------------------
+
 function urlBase64ToUint8Array(base64String) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+
   const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
 
   const raw = atob(base64);
+
   return Uint8Array.from(raw, (char) => char.charCodeAt(0));
 }
 
@@ -208,6 +501,7 @@ async function setupPush() {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
     title.textContent = "Push notifications unavailable";
     description.textContent = "This browser does not support Web Push.";
+
     button.classList.add("hidden");
     return;
   }
@@ -225,20 +519,27 @@ async function setupPush() {
 
     if (existing) {
       await saveSubscription(existing);
+
       title.textContent = "Desktop notifications enabled";
       description.textContent = "This browser is registered to receive alerts.";
+
       button.textContent = "Refresh subscription";
     } else {
       title.textContent = "Enable desktop notifications";
       description.textContent = "Allow notifications and register this device.";
+
       button.textContent = "Enable";
     }
 
     button.disabled = false;
-    button.onclick = () => enablePush(config.vapid_public_key);
+
+    button.onclick = () => {
+      enablePush(config.vapid_public_key);
+    };
   } catch (err) {
     title.textContent = "Push setup needs attention";
     description.textContent = err.message;
+
     button.textContent = "Retry";
     button.disabled = false;
     button.onclick = setupPush;
@@ -247,6 +548,7 @@ async function setupPush() {
 
 async function enablePush(publicKey) {
   const button = $("enablePushButton");
+
   button.disabled = true;
   button.textContent = "Enabling…";
 
@@ -281,9 +583,12 @@ async function enablePush(publicKey) {
     await saveSubscription(subscription);
 
     $("pushTitle").textContent = "Desktop notifications enabled";
+
     $("pushDescription").textContent =
       "This browser is registered to receive alerts.";
+
     button.textContent = "Refresh subscription";
+
     toast("This device is registered for push notifications.");
   } catch (err) {
     toast(err.message);
@@ -302,6 +607,7 @@ async function saveSubscription(subscription) {
       device_name: navigator.userAgent.includes("Mac")
         ? "Mac desktop"
         : "Desktop browser",
+
       platform: "desktop",
       endpoint: data.endpoint,
       keys: data.keys,
@@ -310,36 +616,556 @@ async function saveSubscription(subscription) {
   });
 }
 
-async function initializeApp() {
-  showApp();
+// ---------------------------------------------------------------------------
+// Chat rendering
+// ---------------------------------------------------------------------------
 
-  await loadNotifications();
-  await setupPush();
+function showChatWelcome() {
+  $("chatMessages").replaceChildren();
 
-  if (refreshInterval) clearInterval(refreshInterval);
-  refreshInterval = setInterval(() => {
-    if (document.visibilityState === "visible") {
-      loadNotifications();
-    }
-  }, 30000);
+  const welcome = document.createElement("div");
+  welcome.className = "chat-welcome";
+
+  const mark = document.createElement("div");
+  mark.className = "welcome-mark";
+  mark.textContent = "H";
+
+  const heading = document.createElement("h2");
+  heading.textContent = "How can I help?";
+
+  const description = document.createElement("p");
+  description.textContent =
+    "Your private assistant, running on your own hardware.";
+
+  welcome.append(mark, heading, description);
+  $("chatMessages").append(welcome);
+}
+function clearChat() {
+  showChatWelcome();
+
+  $("chatTitle").textContent = "New conversation";
+
+  applyGenerationSettings(defaultGenerationSettings);
+
+  $("thinkingPanel").classList.add("hidden");
+  $("thinkingContent").textContent = "";
+
+  $("chatInput").value = "";
+  setChatStatus("Ready");
 }
 
-$("refreshButton").addEventListener("click", loadNotifications);
+function scrollChatToBottom() {
+  const messages = $("chatMessages");
+  messages.scrollTop = messages.scrollHeight;
+}
+
+function renderMessageContent(container, content) {
+  container.replaceChildren();
+
+  const parts = String(content || "").split(/```([\s\S]*?)```/g);
+
+  parts.forEach((part, index) => {
+    if (!part) return;
+
+    if (index % 2 === 1) {
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+
+      code.textContent = part.replace(/^\w+\n/, "");
+
+      pre.append(code);
+      container.append(pre);
+    } else {
+      const paragraph = document.createElement("p");
+
+      paragraph.textContent = part;
+      container.append(paragraph);
+    }
+  });
+}
+
+function addMessage(role, content = "") {
+  $("chatMessages").querySelector(".chat-welcome, .empty-state")?.remove();
+
+  const message = document.createElement("article");
+  message.className = `message ${role}`;
+
+  const label = document.createElement("div");
+  label.className = "message-role";
+  label.textContent = role === "user" ? "You" : "Home AI";
+
+  const body = document.createElement("div");
+  body.className = "message-content";
+
+  renderMessageContent(body, content);
+
+  message.append(label, body);
+
+  $("chatMessages").append(message);
+
+  scrollChatToBottom();
+
+  return body;
+}
+
+// ---------------------------------------------------------------------------
+// Conversation history
+// ---------------------------------------------------------------------------
+
+function renderConversationList() {
+  const list = $("conversationList");
+
+  list.replaceChildren();
+
+  if (!conversations.length) {
+    const empty = document.createElement("div");
+
+    empty.className = "empty-state";
+    empty.textContent = "No conversations yet.";
+
+    list.append(empty);
+    return;
+  }
+
+  for (const conversation of conversations) {
+    const item = document.createElement("div");
+    item.className = "conversation-item";
+
+    const select = document.createElement("button");
+
+    select.className = "conversation-select";
+    select.classList.toggle("active", conversation.id === activeConversationId);
+
+    select.textContent = conversation.title || "New conversation";
+
+    select.title = select.textContent;
+
+    select.addEventListener("click", () => {
+      openConversation(conversation.id);
+    });
+
+    const remove = document.createElement("button");
+
+    remove.className = "conversation-delete";
+    remove.textContent = "×";
+    remove.title = "Delete conversation";
+    remove.setAttribute("aria-label", "Delete conversation");
+
+    remove.addEventListener("click", () => {
+      deleteConversation(conversation.id);
+    });
+
+    item.append(select, remove);
+    list.append(item);
+  }
+}
+
+async function loadConversations() {
+  try {
+    const result = await api("/conversations?limit=100&offset=0");
+
+    conversations = result.conversations || [];
+
+    renderConversationList();
+  } catch (err) {
+    if (!err.message.includes("session")) {
+      toast(`Could not load conversations: ${err.message}`);
+    }
+  }
+}
+
+async function openConversation(id) {
+  if (isGenerating) {
+    toast("Stop the current response before switching conversations.");
+    return;
+  }
+
+  try {
+    const result = await api(`/conversations/${encodeURIComponent(id)}`);
+
+    activeConversationId = id;
+
+    const conversation = result.conversation;
+    const messages = result.messages || conversation?.messages || [];
+    applyGenerationSettings(conversation || {});
+    $("chatTitle").textContent = conversation?.title || "Conversation";
+
+    $("chatMessages").replaceChildren();
+
+    $("thinkingPanel").classList.add("hidden");
+    $("thinkingContent").textContent = "";
+
+    if (!messages.length) {
+      const empty = document.createElement("div");
+
+      empty.className = "empty-state";
+      empty.textContent = "No messages in this conversation.";
+
+      $("chatMessages").append(empty);
+    }
+
+    for (const message of messages) {
+      addMessage(message.role, message.content);
+    }
+
+    renderConversationList();
+    switchView("chat");
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function deleteConversation(id) {
+  if (isGenerating) {
+    toast("Stop the current response before deleting a conversation.");
+    return;
+  }
+
+  if (!confirm("Delete this conversation permanently?")) {
+    return;
+  }
+
+  try {
+    await api(`/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+    conversations = conversations.filter((item) => item.id !== id);
+
+    if (activeConversationId === id) {
+      activeConversationId = null;
+      clearChat();
+    }
+
+    renderConversationList();
+
+    toast("Conversation deleted.");
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+$("newChatButton").addEventListener("click", () => {
+  if (isGenerating) {
+    toast("Stop the current response before starting a new chat.");
+    return;
+  }
+
+  activeConversationId = null;
+
+  clearChat();
+  renderConversationList();
+
+  switchView("chat");
+  $("chatInput").focus();
+});
+
+$("refreshConversationsButton").addEventListener("click", loadConversations);
+
+// ---------------------------------------------------------------------------
+// Streaming protocol
+// ---------------------------------------------------------------------------
+
+function parseSSEFrame(frame) {
+  let eventName = "message";
+  const dataLines = [];
+
+  for (const line of frame.replace(/\r/g, "").split("\n")) {
+    if (line.startsWith("event:")) {
+      eventName = line.slice(6).trim();
+    } else if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trimStart());
+    }
+  }
+
+  if (!dataLines.length) return null;
+
+  const rawData = dataLines.join("\n");
+
+  let payload;
+
+  try {
+    payload = JSON.parse(rawData);
+  } catch {
+    payload = { content: rawData };
+  }
+
+  return { eventName, payload };
+}
+
+function processChatEvent(eventName, payload, state) {
+  if (eventName === "thinking") {
+    const thinking = payload.content || payload.thinking || "";
+
+    if (thinking) {
+      $("thinkingContent").textContent += thinking;
+
+      const pre = $("thinkingContent");
+      pre.scrollTop = pre.scrollHeight;
+    }
+  }
+
+  if (eventName === "token") {
+    const token = payload.content || payload.token || "";
+
+    state.answer += token;
+
+    renderMessageContent(state.answerElement, state.answer);
+
+    scrollChatToBottom();
+  }
+
+  if (eventName === "error") {
+    throw new Error(
+      payload.message ||
+        payload.error ||
+        "The model failed to generate a response.",
+    );
+  }
+
+  if (eventName === "done") {
+    state.doneReceived = true;
+
+    if (payload.conversation_id) {
+      state.conversationId = payload.conversation_id;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Chat generation
+// ---------------------------------------------------------------------------
+
+function setGenerating(value) {
+  isGenerating = value;
+
+  $("sendButton").disabled = value;
+  $("chatInput").disabled = value;
+
+  $("stopButton").classList.toggle("hidden", !value);
+
+  $("sendButton").textContent = value ? "Generating…" : "Send ↑";
+
+  if (value) {
+    setChatStatus("Generating response");
+  } else {
+    setChatStatus("Ready");
+  }
+    ["modelSelect", "temperatureInput", "numPredictInput"].forEach((id) => {
+      $(id).disabled = value || availableModels.length === 0;
+    });
+
+    updateReasoningAvailability();
+}
+
+async function sendChatMessage(message) {
+  const userMessage = message.trim();
+
+  if (!userMessage || isGenerating) return;
+  const generationSettings = readGenerationSettings();
+  addMessage("user", userMessage);
+
+  const answerElement = addMessage("assistant", "");
+
+  $("chatInput").value = "";
+
+  $("thinkingContent").textContent = "";
+  $("thinkingPanel").classList.remove("hidden");
+
+  const thinkingDetails = $("thinkingPanel").querySelector("details");
+
+  thinkingDetails.open = true;
+
+  chatAbortController = new AbortController();
+
+  const state = {
+    answer: "",
+    answerElement,
+    doneReceived: false,
+    conversationId: activeConversationId,
+  };
+
+  setGenerating(true);
+
+  try {
+    const response = await fetch(`${API}/chat/stream`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify({
+        conversation_id: activeConversationId,
+        message: userMessage,
+        ...generationSettings,
+      }),
+      signal: chatAbortController.signal,
+    });
+
+    if (response.status === 401) {
+      showPairing();
+      throw new Error("Session expired. Please pair again.");
+    }
+
+    if (!response.ok) {
+      const errorText = await response.text();
+
+      throw new Error(errorText || `Server returned ${response.status}`);
+    }
+
+    if (!response.body) {
+      throw new Error("This browser does not support response streaming.");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+
+      // Handle both LF and CRLF SSE frame boundaries.
+      buffer = buffer.replace(/\r\n/g, "\n");
+
+      let boundary;
+
+      while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, boundary);
+
+        buffer = buffer.slice(boundary + 2);
+
+        const parsed = parseSSEFrame(frame);
+
+        if (parsed) {
+          processChatEvent(parsed.eventName, parsed.payload, state);
+        }
+      }
+    }
+
+    buffer += decoder.decode();
+
+    if (buffer.trim()) {
+      const parsed = parseSSEFrame(buffer);
+
+      if (parsed) {
+        processChatEvent(parsed.eventName, parsed.payload, state);
+      }
+    }
+
+    if (!state.doneReceived) {
+      throw new Error("The response stream ended before completion.");
+    }
+
+    if (!state.answer.trim()) {
+      throw new Error("The model returned an empty answer.");
+    }
+
+    activeConversationId = state.conversationId;
+
+    await loadConversations();
+
+    // A newly created conversation may have received its ID
+    // in the done event or can be recovered from the history.
+    if (!activeConversationId && conversations.length) {
+      activeConversationId = conversations[0].id;
+    }
+
+    if (activeConversationId) {
+      const current = conversations.find(
+        (item) => item.id === activeConversationId,
+      );
+
+      if (current) {
+        $("chatTitle").textContent = current.title || "Conversation";
+      }
+    }
+
+    renderConversationList();
+
+    setChatStatus("Response complete");
+  } catch (err) {
+    if (err.name === "AbortError") {
+      setChatStatus("Generation stopped");
+
+      if (!state.answer.trim()) {
+        renderMessageContent(answerElement, "Generation stopped.");
+      }
+    } else {
+      setChatStatus("Generation failed", true);
+      toast(err.message);
+
+      if (!state.answer.trim()) {
+        renderMessageContent(
+          answerElement,
+          `Unable to generate a response: ${err.message}`,
+        );
+      }
+    }
+  } finally {
+    chatAbortController = null;
+
+    setGenerating(false);
+
+    $("chatInput").focus();
+  }
+}
+
+$("chatForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+
+  sendChatMessage($("chatInput").value);
+});
+
+$("chatInput").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $("chatForm").requestSubmit();
+  }
+});
+
+$("stopButton").addEventListener("click", () => {
+  if (chatAbortController) {
+    chatAbortController.abort();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Logout
+// ---------------------------------------------------------------------------
 
 $("logoutButton").addEventListener("click", async () => {
   try {
-    await api("/auth/logout", { method: "POST" });
+    if (chatAbortController) {
+      chatAbortController.abort();
+    }
+
+    await api("/auth/logout", {
+      method: "POST",
+    });
+
     showPairing();
+
     $("pairingCode").value = "";
+
     toast("Device disconnected.");
   } catch (err) {
     toast(err.message);
   }
 });
 
+// ---------------------------------------------------------------------------
+// PWA installation
+// ---------------------------------------------------------------------------
+
 window.addEventListener("beforeinstallprompt", (event) => {
   event.preventDefault();
+
   deferredInstallPrompt = event;
+
   $("installButton").classList.remove("hidden");
 });
 
@@ -347,10 +1173,44 @@ $("installButton").addEventListener("click", async () => {
   if (!deferredInstallPrompt) return;
 
   deferredInstallPrompt.prompt();
+
   await deferredInstallPrompt.userChoice;
+
   deferredInstallPrompt = null;
+
   $("installButton").classList.add("hidden");
 });
+
+// ---------------------------------------------------------------------------
+// Application initialization
+// ---------------------------------------------------------------------------
+
+async function initializeApp() {
+  showApp();
+  switchView("chat");
+
+ await loadModels();
+
+ await Promise.all([loadNotifications(), loadConversations()]);
+  await setupPush();
+
+  if (refreshInterval) {
+    clearInterval(refreshInterval);
+  }
+
+  refreshInterval = setInterval(() => {
+    if (
+      document.visibilityState === "visible" &&
+      !$("inboxView").classList.contains("hidden")
+    ) {
+      loadNotifications();
+    }
+  }, 30000);
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
 
 async function boot() {
   try {
@@ -370,6 +1230,7 @@ async function boot() {
     await initializeApp();
   } catch (err) {
     showPairing();
+
     $("pairingError").textContent = err.message;
   }
 }
