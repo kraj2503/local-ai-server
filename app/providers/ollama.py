@@ -32,6 +32,22 @@ class OllamaProvider:
     def _get_reasoning(self, model: str) -> bool | str:
         return self.settings.model_reasoning.get(model, False)
 
+    def bind_tools(
+        self,
+        tools,
+        *,
+        model: str,
+        temperature: float,
+        reasoning: bool | str | None = None,
+        num_predict: int | None = None,
+    ):
+        """Return an Ollama chat model with native structured tool calling enabled."""
+        selected_reasoning = (
+            reasoning if reasoning is not None else self._get_reasoning(model)
+        )
+        llm = self._get_model(model, temperature, selected_reasoning, num_predict)
+        return llm.bind_tools(tools)
+
     async def generate(
         self,
         messages: list[BaseMessage],
@@ -44,9 +60,7 @@ class OllamaProvider:
         selected_reasoning = (
             reasoning if reasoning is not None else self._get_reasoning(model)
         )
-        llm = self._get_model(
-            model, temperature, selected_reasoning, num_predict
-        )
+        llm = self._get_model(model, temperature, selected_reasoning, num_predict)
 
         try:
             response = await llm.ainvoke(messages)
@@ -83,9 +97,7 @@ class OllamaProvider:
         selected_reasoning = (
             reasoning if reasoning is not None else self._get_reasoning(model)
         )
-        llm = self._get_model(
-            model, temperature, selected_reasoning, num_predict
-        )
+        llm = self._get_model(model, temperature, selected_reasoning, num_predict)
 
         answer_parts: list[str] = []
 
@@ -111,8 +123,8 @@ class OllamaProvider:
 
             if not "".join(answer_parts).strip():
                 raise LLMGenerationError(
-                        "Ollama completed without generating a final answer"
-                    )
+                    "Ollama completed without generating a final answer"
+                )
 
         except LLMGenerationError:
             raise

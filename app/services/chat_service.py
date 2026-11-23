@@ -1,6 +1,9 @@
 from uuid import UUID
 from typing import AsyncIterator
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import json
+import re
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +14,9 @@ from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.message_repository import MessageRepository
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.exceptions import ConversationNotFoundError
+from app.agents.agent import HomeAIAgent
+from app.services.chat_action_service import ChatActionService
+from app.tools.registry import build_reminder_tools
 
 import logging
 from app.memory.extractor import MemoryExtractor
@@ -29,10 +35,14 @@ logger = logging.getLogger(__name__)
 
 
 SYSTEM_PROMPT = """
-You are a helpful, accurate, privacy-conscious personal AI assistant.
-Use the conversation history to maintain context.
-Be clear and concise.
-If you do not know something, say so.
+You are Home AI, a helpful, accurate, privacy-conscious personal AI assistant.
+Use conversation history and relevant memories to maintain context.
+Be clear and concise. If you do not know something, say so.
+You have tools that perform real operations. Use them when the user asks you to
+create, list, or cancel reminders. Never claim that an operation succeeded unless
+a tool returned a successful result. Never invent tool results. Ask a concise
+clarifying question when required information is missing. Do not expose secrets
+or execute arbitrary code or shell commands.
 """
 
 
@@ -58,7 +68,7 @@ class ChatService:
         self.memory_policy = memory_policy
         self.memory_service = memory_service
         self.memory_approvals = MemoryApprovalRepository(session)
-   
+
     async def _retrieve_relevant_memories(
         self,
         query: str,
@@ -69,9 +79,7 @@ class ChatService:
 
         # Greetings and acknowledgements do not need personal memory context.
         if is_trivial_conversation(query):
-            logger.debug(
-                "Skipping memory retrieval for trivial conversation."
-            )
+            logger.debug("Skipping memory retrieval for trivial conversation.")
             return []
 
         try:
@@ -96,11 +104,11 @@ class ChatService:
             return []
 
     async def _process_memories(
-    self,
-    conversation_id: UUID,
-    history: list[dict[str, str]],
-    user_message: str,
-    assistant_message: str,
+        self,
+        conversation_id: UUID,
+        history: list[dict[str, str]],
+        user_message: str,
+        assistant_message: str,
     ) -> tuple[list[MemoryApprovalRequest], int]:
 
         if (
@@ -257,7 +265,11 @@ class ChatService:
                     conversation.id
                 )
                 history = [
-                    {"role": message.role, "content": message.content}
+                    {
+                        "role": message.role,
+                        "content": message.content,
+                        "created_at": message.created_at.isoformat(),
+                    }
                     for message in previous_messages
                 ]
 
@@ -306,11 +318,11 @@ class ChatService:
             raise
 
     def _build_messages(
-    self,
-    history: list[dict[str, str]],
-    current_message: str,
-    relevant_memories: list[dict[str, str | float]] | None = None,
-):
+        self,
+        history: list[dict[str, str]],
+        current_message: str,
+        relevant_memories: list[dict[str, str | float]] | None = None,
+    ):
         messages = [SystemMessage(content=SYSTEM_PROMPT)]
 
         if relevant_memories:
@@ -344,22 +356,105 @@ class ChatService:
         messages.append(HumanMessage(content=current_message))
 
         return messages
+
+    def _create_agent_for_conversation(
+        self, history, request, generation_settings, messages, conversation_id
+    ):
+        """Build a request-scoped LangGraph agent with session-bound tools."""
+        bind_tools = getattr(self.provider, "bind_tools", None)
+        if not callable(bind_tools):
+            return None, messages
+
+        timezone = getattr(self.settings, "default_timezone", "Asia/Kolkata")
+        action_service = ChatActionService(self.session, default_timezone=timezone)
+        pending_action = action_service.pending_from_history(history)
+        parsed_action = action_service.parse(request.message)
+        forced_schedule = pending_action
+        if (
+            forced_schedule is None
+            and parsed_action is not None
+            and parsed_action.kind == "create"
+        ):
+            forced_schedule = parsed_action
+
+        now = datetime.now(ZoneInfo(timezone))
+        context = (
+            "Agent runtime context (authoritative):\n"
+            f"Current local date/time: {now.isoformat()}\n"
+            f"User timezone: {timezone}.\n"
+        )
+        if pending_action is not None:
+            if pending_action.scheduled_at is not None:
+                context += (
+                    "A reminder is pending clarification. The current user message "
+                    "is its description. You MUST call create_reminder now, using "
+                    f"the exact scheduled_at value {pending_action.scheduled_at.isoformat()} "
+                    f"and timezone {pending_action.timezone}. Do not ask for the time "
+                    "again and do not recalculate or shift it.\n"
+                )
+            elif pending_action.cron_expression:
+                context += (
+                    "A recurring reminder is pending clarification. The current "
+                    "user message is its description. You MUST call create_reminder "
+                    f"with cron_expression={pending_action.cron_expression!r} and "
+                    f"timezone={pending_action.timezone!r}.\n"
+                )
+        elif forced_schedule is not None:
+            context += (
+                "The current user message contains a reminder with a parsed "
+                "schedule. You MUST use this exact schedule when calling "
+                "create_reminder.\n"
+            )
+            if forced_schedule.scheduled_at is not None:
+                context += f"scheduled_at={forced_schedule.scheduled_at.isoformat()}\n"
+            if forced_schedule.cron_expression:
+                context += f"cron_expression={forced_schedule.cron_expression}\n"
+            context += f"timezone={forced_schedule.timezone}\n"
+
+        agent_messages = [*messages]
+        agent_messages.insert(1, SystemMessage(content=context))
+        tools = build_reminder_tools(
+            session=self.session,
+            conversation_id=conversation_id,
+            timezone=timezone,
+            forced_schedule=forced_schedule,
+        )
+        bound_model = bind_tools(
+            tools,
+            model=str(generation_settings["model"]),
+            temperature=float(generation_settings["temperature"]),
+            reasoning=generation_settings["reasoning"],
+            num_predict=int(generation_settings["num_predict"]),
+        )
+        reminder_tool_intent = bool(
+            re.search(
+                r"\b(?:list|show|view|what|check|cancel|delete|remove)\b.*\breminders?\b"
+                r"|\bmy reminders?\b|\bdo i have any reminders?\b",
+                request.message,
+                re.IGNORECASE,
+            )
+        )
+        agent = HomeAIAgent(
+            bound_model,
+            tools,
+            requires_tool=forced_schedule is not None or reminder_tool_intent,
+        )
+        return agent, agent_messages
+
     async def process_chat(
         self,
         request: ChatRequest,
     ) -> ChatResponse:
 
-        conversation_id, history, generation_settings = (
-            await self._save_user_message(request)
+        conversation_id, history, generation_settings = await self._save_user_message(
+            request
         )
         model = str(generation_settings["model"])
         temperature = float(generation_settings["temperature"])
         reasoning = generation_settings["reasoning"]
         num_predict = int(generation_settings["num_predict"])
 
-        relevant_memories = await self._retrieve_relevant_memories(
-            request.message
-        )
+        relevant_memories = await self._retrieve_relevant_memories(request.message)
         logger.info(f"relevent memories::\n ${relevant_memories}")
         messages = self._build_messages(
             history,
@@ -368,13 +463,42 @@ class ChatService:
         )
         logger.info(f"messages::\n ${messages}")
 
-        generated_message = await self.provider.generate(
-            messages,
-            model=model,
-            temperature=temperature,
-            reasoning=reasoning,
-            num_predict=num_predict,
+        agent, messages = self._create_agent_for_conversation(
+            history, request, generation_settings, messages, conversation_id
         )
+        if agent is not None:
+            try:
+                final_message = await agent.ainvoke(messages)
+                generated_message = (
+                    final_message.content
+                    if isinstance(final_message.content, str)
+                    else str(final_message.content)
+                ).strip()
+                if agent.requires_tool and not agent.tool_calls_executed:
+                    generated_message = (
+                        "I understood this as a reminder action, but the model did "
+                        "not invoke the reminder tool. Nothing was changed. Please "
+                        "try phrasing the request again."
+                    )
+                elif not generated_message:
+                    generated_message = (
+                        "The requested tool operation finished, but the model "
+                        "did not provide a final response."
+                    )
+            except Exception:
+                logger.exception("Home AI agent execution failed.")
+                generated_message = (
+                    "I couldn't complete that agent operation. No successful "
+                    "result was confirmed; please try again."
+                )
+        else:
+            generated_message = await self.provider.generate(
+                messages,
+                model=model,
+                temperature=temperature,
+                reasoning=reasoning,
+                num_predict=num_predict,
+            )
 
         await self._save_assistant_message(
             conversation_id,
@@ -402,16 +526,14 @@ class ChatService:
         request: ChatRequest,
     ) -> AsyncIterator[dict]:
 
-        conversation_id, history, generation_settings = (
-            await self._save_user_message(request)
+        conversation_id, history, generation_settings = await self._save_user_message(
+            request
         )
         model = str(generation_settings["model"])
         temperature = float(generation_settings["temperature"])
         reasoning = generation_settings["reasoning"]
         num_predict = int(generation_settings["num_predict"])
-        relevant_memories = await self._retrieve_relevant_memories(
-            request.message
-        )
+        relevant_memories = await self._retrieve_relevant_memories(request.message)
 
         messages = self._build_messages(
             history,
@@ -423,6 +545,61 @@ class ChatService:
             "conversation_id": str(conversation_id),
             "model": model,
         }
+
+        agent, agent_messages = self._create_agent_for_conversation(
+            history, request, generation_settings, messages, conversation_id
+        )
+        if agent is not None:
+            answer_parts: list[str] = []
+            try:
+                async for event in agent.astream_events(agent_messages):
+                    if event["event"] == "token":
+                        answer_parts.append(event.get("content", ""))
+                    else:
+                        yield event
+            except Exception:
+                logger.exception("Home AI streaming agent execution failed.")
+                yield {
+                    "event": "error",
+                    "message": "The agent could not complete this request. No successful result was confirmed.",
+                }
+                return
+
+            generated_message = "".join(answer_parts).strip()
+            if agent.requires_tool and not agent.tool_calls_executed:
+                generated_message = (
+                    "I understood this as a reminder action, but the model did "
+                    "not invoke the reminder tool. Nothing was changed. Please "
+                    "try phrasing the request again."
+                )
+            if not generated_message:
+                yield {
+                    "event": "error",
+                    "message": "The agent finished without a final answer.",
+                }
+                return
+
+            yield {"event": "token", "content": generated_message}
+            await self._save_assistant_message(conversation_id, generated_message)
+            approval_requests, memories_saved = await self._process_memories(
+                conversation_id=conversation_id,
+                history=history,
+                user_message=request.message,
+                assistant_message=generated_message,
+            )
+            if memories_saved:
+                yield {"event": "memory_saved", "count": memories_saved}
+            for approval in approval_requests:
+                yield {
+                    "event": "memory_approval",
+                    "id": str(approval.id),
+                    "content": approval.content,
+                    "category": approval.category,
+                    "importance": approval.importance,
+                    "reason": approval.reason,
+                }
+            yield {"event": "done", "conversation_id": str(conversation_id)}
+            return
 
         answer_parts: list[str] = []
         thinking_parts: list[str] = []

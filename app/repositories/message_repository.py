@@ -38,12 +38,15 @@ class MessageRepository:
             select(Message)
             .where(Message.conversation_id == conversation_id)
             .order_by(
-                Message.created_at.asc(),
-                Message.id.asc(),
+                Message.created_at.desc(),
+                Message.id.desc(),
             )
             .offset(offset)
             .limit(limit)
         )
 
-        return list(result.scalars().all())
-  
+        # Fetch the latest messages, then restore chronological order.
+        messages = list(result.scalars().all())
+        messages.reverse()
+
+        return messages

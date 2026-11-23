@@ -214,8 +214,6 @@
             </section>
 
             <!-- Message history -->
-
-            <!-- Message history -->
             <div
               id="chatMessages"
               class="chat-messages"
@@ -231,7 +229,7 @@
               </div>
             </div>
 
-            <!-- Thinking panel -->
+            <!-- Thinking and agent activity panel -->
             <section
               id="thinkingPanel"
               class="thinking-panel hidden"
@@ -239,9 +237,15 @@
               <details>
                 <summary>
                   <span class="thinking-indicator"></span>
-                  Model thinking
+                  Model thinking & agent activity
                   <span class="thinking-hint">Live</span>
                 </summary>
+
+                <div
+                  id="agentActivity"
+                  class="agent-activity"
+                  aria-live="polite"
+                ></div>
 
                 <pre id="thinkingContent"></pre>
               </details>

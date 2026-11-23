@@ -35,10 +35,26 @@ async def handle_chat_action(
 
     action = action_service.parse(request.message)
 
-    if action is None:
+    # Incomplete reminder requests are clarified deterministically so the
+    # parsed schedule is preserved. Complete actions go through the LLM agent.
+    if action is None or action.kind != "clarify":
         return None
 
     conversation_id, _, generation_settings = await service._save_user_message(request)
+
+    # Anchor relative scheduling to the persisted user-message timestamp so
+    # the next turn can reconstruct precisely the same deadline.
+    persisted_messages = await service.messages.list_by_conversation(
+        conversation_id, limit=1
+    )
+    if persisted_messages:
+        action = (
+            action_service.parse(
+                request.message,
+                reference_time=persisted_messages[-1].created_at,
+            )
+            or action
+        )
 
     try:
         response_text = await action_service.execute(

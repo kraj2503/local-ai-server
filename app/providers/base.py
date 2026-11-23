@@ -14,6 +14,16 @@ class LLMProvider(Protocol):
         num_predict: int | None = None,
     ) -> str: ...
 
+    def bind_tools(
+        self,
+        tools,
+        *,
+        model: str,
+        temperature: float,
+        reasoning: bool | str | None = None,
+        num_predict: int | None = None,
+    ): ...
+
     def stream(
         self,
         messages: list[BaseMessage],

@@ -217,8 +217,6 @@ async def unregister_subscription(
     response_model=ChatResponse,
     dependencies=[Depends(require_pwa_session)],
 )
-
-
 @router.post(
     "/chat",
     response_model=ChatResponse,
@@ -239,10 +237,6 @@ async def pwa_chat(
     return await service.process_chat(payload)
 
 
-@router.post(
-    "/chat/stream",
-    dependencies=[Depends(require_pwa_session)],
-)
 @router.post(
     "/chat/stream",
     dependencies=[Depends(require_pwa_session)],
@@ -303,19 +297,19 @@ async def pwa_stream_chat(
     "/models",
     response_model=ModelListResponse,
     dependencies=[Depends(require_pwa_session)],
-    )
+)
 async def pwa_list_models():
-        settings = get_settings()
-        service = ModelService(settings)
+    settings = get_settings()
+    service = ModelService(settings)
 
-        try:
-            return await service.list_models()
+    try:
+        return await service.list_models()
 
-        except ModelDiscoveryError as exc:
-            raise HTTPException(
-                status_code=502,
-                detail=str(exc),
-            ) from exc
+    except ModelDiscoveryError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc),
+        ) from exc
 
 
 # ---------------------------------------------------------------------------

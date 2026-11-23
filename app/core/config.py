@@ -13,18 +13,19 @@ class Settings(BaseSettings):
 
     default_model: str = "qwen2.5:3b"
     ollama_base_url: str = "http://localhost:11434"
+    default_timezone: str = "Asia/Kolkata"
 
     default_temperature: float = Field(default=0.7, ge=0, le=2)
 
-    database_url: SecretStr | None =None
+    database_url: SecretStr | None = None
 
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
     model_reasoning: dict[str, bool | str] = {
-    "qwen3.5:4b": "low",
-    "qwen2.5:3b": False,
-    "llama3:8b": False,
+        "qwen3.5:4b": "low",
+        "qwen2.5:3b": False,
+        "llama3:8b": False,
     }
 
     num_predict: int = Field(default=2048, ge=1, le=8192)
@@ -46,7 +47,6 @@ class Settings(BaseSettings):
 
     notification_poll_interval: int = 5
     notification_max_retries: int = 5
-
 
     # Notification API authentication
     notification_api_token: SecretStr | None = None
