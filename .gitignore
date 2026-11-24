@@ -3,3 +3,5 @@ __pycache__/
 .env
 .DS_STORE
 **/__pycache__/
+
+/infra/searxng/.env
