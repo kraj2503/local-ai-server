@@ -13,7 +13,7 @@ search:
     - json
 
 server:
-  secret_key: "overridden-by-environment"
+  secret_key: "e3d57549c7a78bb3d9dd772dfccef3942b0d48350686143b9ab9bd41b63a7c3e"
   bind_address: "0.0.0.0"
   port: 8080
   base_url: "http://127.0.0.1:8080/"

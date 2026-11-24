@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from pywebpush import WebPushException, webpush
+from py_vapid import Vapid
 from sqlalchemy import and_, or_, select
 
 from app.core.config import get_settings
@@ -113,9 +114,10 @@ class NotificationDispatcher:
         return claimed
 
     async def _send(self, delivery: dict):
-        private_key = base64.b64decode(
+        private_key_pem = base64.b64decode(
             self.settings.vapid_private_key.get_secret_value()
         )
+        private_key = Vapid.from_pem(private_key_pem)
 
         subscription_info = {
             "endpoint": delivery["endpoint"],

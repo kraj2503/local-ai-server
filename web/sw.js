@@ -28,15 +28,18 @@ self.addEventListener("push", (event) => {
       }
 
       const title = payload.title || "Home AI";
+      const notificationId = payload.notification_id || payload.id || null;
+
       const options = {
         body: payload.body || "You have a new notification.",
         icon: "/icons/icon.svg",
         badge: "/icons/icon.svg",
-        tag: payload.id || undefined,
+        tag: notificationId || undefined,
+        silent: false,
         renotify: false,
         data: {
           url: payload.data?.url || payload.url || "/",
-          notificationId: payload.id || null,
+          notificationId,
         },
       };
 
