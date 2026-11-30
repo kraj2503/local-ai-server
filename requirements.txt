@@ -61,3 +61,5 @@ xxhash==4.0.2
 zstandard==0.25.0
 APScheduler>=3.10,<4
 pywebpush>=2.0.0,<3
+beautifulsoup4==4.15.0
+pypdf==7.2.0

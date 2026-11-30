@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     default_model: str = "qwen2.5:3b"
     ollama_base_url: str = "http://localhost:11434"
     default_timezone: str = "Asia/Kolkata"
+    searxng_base_url: str = "http://127.0.0.1:8080"
 
     default_temperature: float = Field(default=0.7, ge=0, le=2)
 
@@ -23,6 +24,7 @@ class Settings(BaseSettings):
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
     model_reasoning: dict[str, bool | str] = {
+        "qwen3:8b": "low",
         "qwen3.5:4b": "low",
         "qwen2.5:3b": False,
         "llama3:8b": False,

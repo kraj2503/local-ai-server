@@ -17,7 +17,7 @@ from app.services.exceptions import ConversationNotFoundError
 from app.agents.agent import HomeAIAgent
 from app.services.chat_action_service import ChatActionService
 from app.tools.registry import build_reminder_tools
-
+from app.tools.web_search import build_web_search_tool
 import logging
 from app.memory.extractor import MemoryExtractor
 from app.memory.policy import (
@@ -419,6 +419,16 @@ class ChatService:
             timezone=timezone,
             forced_schedule=forced_schedule,
         )
+        tools.append(build_web_search_tool(self.settings.searxng_base_url))
+
+        logger.info(
+            "Agent generation settings | model=%s | temperature=%s | "
+            "reasoning=%s | num_predict=%s",
+            generation_settings["model"],
+            generation_settings["temperature"],
+            generation_settings["reasoning"],
+            generation_settings["num_predict"],
+        )
         bound_model = bind_tools(
             tools,
             model=str(generation_settings["model"]),
@@ -426,6 +436,18 @@ class ChatService:
             reasoning=generation_settings["reasoning"],
             num_predict=int(generation_settings["num_predict"]),
         )
+
+        get_model = getattr(self.provider, "get_model", None)
+        recovery_model = None
+
+        if callable(get_model):
+            recovery_model = get_model(
+                model=str(generation_settings["model"]),
+                temperature=float(generation_settings["temperature"]),
+                reasoning=generation_settings["reasoning"],
+                num_predict=int(generation_settings["num_predict"]),
+            )
+
         reminder_tool_intent = bool(
             re.search(
                 r"\b(?:list|show|view|what|check|cancel|delete|remove)\b.*\breminders?\b"
@@ -438,6 +460,7 @@ class ChatService:
             bound_model,
             tools,
             requires_tool=forced_schedule is not None or reminder_tool_intent,
+            recovery_model=recovery_model
         )
         return agent, agent_messages
 

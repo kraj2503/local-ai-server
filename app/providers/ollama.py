@@ -24,6 +24,7 @@ class OllamaProvider:
             model=model,
             temperature=temperature,
             reasoning=reasoning,
+            num_ctx=8192,
             num_predict=(
                 num_predict if num_predict is not None else self.settings.num_predict
             ),
@@ -31,6 +32,24 @@ class OllamaProvider:
 
     def _get_reasoning(self, model: str) -> bool | str:
         return self.settings.model_reasoning.get(model, False)
+
+    def get_model(
+        self,
+        model: str,
+        temperature: float,
+        reasoning: bool | str | None = None,
+        num_predict: int | None = None,
+    ) -> ChatOllama:
+        """Return an unbound Ollama model for direct generation."""
+        selected_reasoning = (
+            reasoning if reasoning is not None else self._get_reasoning(model)
+        )
+        return self._get_model(
+            model,
+            temperature,
+            selected_reasoning,
+            num_predict,
+        )
 
     def bind_tools(
         self,
