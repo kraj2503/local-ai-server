@@ -4,14 +4,15 @@ import socket
 from io import BytesIO
 from urllib.parse import urljoin, urlsplit
 
-import httpx
+import aiohttp
+from aiohttp.abc import AbstractResolver
 from bs4 import BeautifulSoup
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
-MAX_TEXT_CHARS = 25_000
+MAX_TEXT_CHARS = 8_000
 MAX_PDF_PAGES = 20
 MAX_REDIRECTS = 5
 
@@ -25,7 +26,7 @@ class WebFetchInput(BaseModel):
 
 
 async def validate_public_url(url: str) -> str:
-    """Validate URL syntax and reject private or non-public destinations."""
+    """Validate URL syntax and reject private IP literals."""
 
     try:
         parsed = urlsplit(url)
@@ -41,28 +42,75 @@ async def validate_public_url(url: str) -> str:
             raise ValueError("Only public HTTP/HTTPS URLs are supported.")
 
         port = parsed.port
-        if port is not None and port not in (80, 443):
+        expected_port = 443 if parsed.scheme == "https" else 80
+
+        if port is not None and port != expected_port:
             raise ValueError("Only standard HTTP/HTTPS ports are supported.")
 
         try:
-            ip = ipaddress.ip_address(hostname)
-            addresses = [ip]
+            address = ipaddress.ip_address(hostname)
         except ValueError:
-            records = await asyncio.to_thread(
-                socket.getaddrinfo,
-                hostname,
-                port or (443 if parsed.scheme == "https" else 80),
-                type=socket.SOCK_STREAM,
-            )
-            addresses = [ipaddress.ip_address(record[4][0]) for record in records]
-
-        if not addresses or any(not address.is_global for address in addresses):
-            raise ValueError("Private or non-public network destinations are blocked.")
+            # DNS names are checked by PublicOnlyResolver
+            # during the actual connection.
+            pass
+        else:
+            if not address.is_global:
+                raise ValueError(
+                    "Private or non-public network destinations are blocked."
+                )
 
         return url
 
-    except (ValueError, socket.gaierror) as exc:
+    except (ValueError, OSError) as exc:
         raise ValueError(f"URL validation failed: {exc}") from exc
+
+
+class PublicOnlyResolver(AbstractResolver):
+    """Resolve hostnames while rejecting all non-public IP addresses."""
+
+    async def resolve(
+        self,
+        host: str,
+        port: int = 0,
+        family: socket.AddressFamily = socket.AF_INET,
+    ):
+        loop = asyncio.get_running_loop()
+
+        records = await loop.getaddrinfo(
+            host,
+            port,
+            family=family,
+            type=socket.SOCK_STREAM,
+        )
+
+        results = []
+
+        for record_family, _, proto, _, sockaddr in records:
+            address = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
+
+            if not address.is_global:
+                raise ValueError(
+                    "Private or non-public network destinations are blocked."
+                )
+
+            results.append(
+                {
+                    "hostname": host,
+                    "host": str(address),
+                    "port": port,
+                    "family": record_family,
+                    "proto": proto,
+                    "flags": 0,
+                }
+            )
+
+        if not results:
+            raise OSError(f"No DNS addresses found for {host}.")
+
+        return results
+
+    async def close(self) -> None:
+        pass
 
 
 def extract_html(content: bytes) -> tuple[str, str]:
@@ -105,9 +153,9 @@ def extract_pdf(content: bytes) -> tuple[str, str, int]:
 
 
 def build_web_fetch_tool(
-    transport: httpx.AsyncBaseTransport | None = None,
+    resolver: AbstractResolver | None = None,
 ):
-    """Build a tool for retrieving and extracting public HTML and PDF sources."""
+    """Build a tool for retrieving public HTML and PDF sources."""
 
     async def web_fetch(url: str) -> str:
         try:
@@ -115,44 +163,53 @@ def build_web_fetch_tool(
             content = None
             content_type = ""
 
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(20.0),
-                follow_redirects=False,
+            connector = aiohttp.TCPConnector(
+                resolver=resolver or PublicOnlyResolver(),
+                use_dns_cache=False,
+                limit=5,
+            )
+
+            timeout = aiohttp.ClientTimeout(
+                total=20,
+                connect=10,
+                sock_read=15,
+            )
+
+            async with aiohttp.ClientSession(
+                connector=connector,
+                timeout=timeout,
                 trust_env=False,
-                transport=transport,
             ) as client:
 
                 for redirect_count in range(MAX_REDIRECTS + 1):
                     await validate_public_url(current_url)
 
-                    async with client.stream(
-                        "GET",
+                    async with client.get(
                         current_url,
                         headers={
                             "User-Agent": "HomeAIResearch/1.0",
-                            "Accept": "text/html,application/pdf;q=0.9,*/*;q=0.1",
+                            "Accept": ("text/html,application/pdf;q=0.9,*/*;q=0.1"),
                         },
+                        allow_redirects=False,
                     ) as response:
 
-                        if response.is_redirect:
+                        if response.status in (301, 302, 303, 307, 308):
                             if redirect_count == MAX_REDIRECTS:
                                 return "Web fetch failed: Too many redirects."
 
-                            location = response.headers.get("location")
+                            location = response.headers.get("Location")
+
                             if not location:
-                                return "Web fetch failed: Redirect without a location."
+                                return (
+                                    "Web fetch failed: " "Redirect without a location."
+                                )
 
                             current_url = urljoin(current_url, location)
                             continue
 
                         response.raise_for_status()
 
-                        content_type = (
-                            response.headers.get("content-type", "")
-                            .split(";")[0]
-                            .strip()
-                            .lower()
-                        )
+                        content_type = response.content_type.lower()
 
                         if content_type not in (
                             "text/html",
@@ -164,18 +221,31 @@ def build_web_fetch_tool(
                                 f"({content_type or 'unknown'})."
                             )
 
-                        content_length = response.headers.get("content-length")
-                        if content_length and int(content_length) > MAX_DOWNLOAD_BYTES:
-                            return "Web fetch failed: Document exceeds the 10 MB limit."
+                        content_length = response.headers.get("Content-Length")
+
+                        if content_length:
+                            try:
+                                declared_size = int(content_length)
+                            except ValueError:
+                                return "Web fetch failed: Invalid Content-Length."
+
+                            if declared_size > MAX_DOWNLOAD_BYTES:
+                                return (
+                                    "Web fetch failed: "
+                                    "Document exceeds the 10 MB limit."
+                                )
 
                         chunks = []
                         total_bytes = 0
 
-                        async for chunk in response.aiter_bytes():
+                        async for chunk in response.content.iter_chunked(65536):
                             total_bytes += len(chunk)
 
                             if total_bytes > MAX_DOWNLOAD_BYTES:
-                                return "Web fetch failed: Document exceeds the 10 MB limit."
+                                return (
+                                    "Web fetch failed: "
+                                    "Document exceeds the 10 MB limit."
+                                )
 
                             chunks.append(chunk)
 
@@ -187,6 +257,7 @@ def build_web_fetch_tool(
 
             if content_type == "application/pdf":
                 title, text, total_pages = extract_pdf(content)
+
                 return (
                     f"Source URL: {current_url}\n"
                     f"Content type: PDF\n"
@@ -205,13 +276,13 @@ def build_web_fetch_tool(
                 f"{text or 'No readable page text found.'}"
             )
 
-        except httpx.TimeoutException:
+        except asyncio.TimeoutError:
             return "Web fetch failed: Request timed out."
 
-        except httpx.HTTPStatusError as exc:
-            return f"Web fetch failed: HTTP {exc.response.status_code}."
+        except aiohttp.ClientResponseError as exc:
+            return f"Web fetch failed: HTTP {exc.status}."
 
-        except httpx.HTTPError as exc:
+        except aiohttp.ClientError as exc:
             return f"Web fetch failed: {type(exc).__name__}."
 
         except (ValueError, OSError) as exc:

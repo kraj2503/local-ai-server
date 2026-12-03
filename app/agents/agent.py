@@ -26,12 +26,14 @@ class HomeAIAgent:
         self,
         model,
         tools,
-        recursion_limit: int = 12,
+        recursion_limit: int = 20,
+        max_tool_calls: int = 6,
         requires_tool: bool = False,
         recovery_model=None,
     ):
         self.tools = tools
         self.recursion_limit = recursion_limit
+        self.max_tool_calls = max_tool_calls
         self.requires_tool = requires_tool
         self.recovery_model = recovery_model
         self.tool_calls_executed = False
@@ -42,6 +44,32 @@ class HomeAIAgent:
         workflow = StateGraph(AgentState)
 
         async def call_model(state: AgentState):
+            message_chars = []
+
+            for index, message in enumerate(state["messages"]):
+                content = getattr(message, "content", "")
+
+                if isinstance(content, str):
+                    content_length = len(content)
+                else:
+                    content_length = len(str(content))
+
+                message_info = {
+                    "index": index,
+                    "type": type(message).__name__,
+                    "name": getattr(message, "name", None),
+                    "chars": content_length,
+                }
+
+                message_chars.append(message_info)
+
+            logger.info(
+                "Agent context breakdown | messages=%d | total_chars=%d | details=%s",
+                len(message_chars),
+                sum(item["chars"] for item in message_chars),
+                message_chars,
+            )
+
             try:
                 writer = get_stream_writer()
             except Exception:
@@ -104,23 +132,68 @@ class HomeAIAgent:
             recovery_prompt = SystemMessage(
                 content=(
                     "Produce a complete user-facing answer using the conversation "
-                    "and available tool results. Tool execution is disabled. "
-                    "Do not request more tools. If evidence is insufficient, "
-                    "explain what is known and what remains uncertain. "
-                    "Never claim an action succeeded unless the tool results confirm it."
+                    "and successfully returned tool results. Tool execution is "
+                    "disabled. Do not request more tools. If evidence is "
+                    "insufficient, explain what is known and what remains "
+                    "uncertain. Never claim an action succeeded unless the "
+                    "tool results confirm it. Answer the user's original question."
                 )
             )
 
-            recovery_messages = [recovery_prompt, *state["messages"]]
+            # Copy the conversation so we don't modify the graph state.
+            conversation_messages = list(state["messages"])
+
+            # Remove an assistant tool-call message if its tools were never run.
+            if (
+                conversation_messages
+                and isinstance(conversation_messages[-1], AIMessage)
+                and conversation_messages[-1].tool_calls
+            ):
+                unfinished = conversation_messages.pop()
+
+                logger.warning(
+                    "Recovery removed unfinished tool call | tool_names=%s",
+                    [call.get("name") for call in unfinished.tool_calls],
+                )
+
+            recovery_messages = [
+                recovery_prompt,
+                *conversation_messages,
+            ]
+
+            total_chars = sum(
+                (
+                    len(message.content)
+                    if isinstance(message.content, str)
+                    else len(str(message.content))
+                )
+                for message in recovery_messages
+            )
+
+            logger.info(
+                "Recovery started | messages=%d | chars=%d | model=%s",
+                len(recovery_messages),
+                total_chars,
+                getattr(self.recovery_model, "model", "unknown"),
+            )
+
             accumulated = None
 
             async for chunk in self.recovery_model.astream(recovery_messages):
-                reasoning = (
-                    getattr(chunk, "additional_kwargs", None) or {}
-                ).get("reasoning_content")
+                reasoning = (getattr(chunk, "additional_kwargs", None) or {}).get(
+                    "reasoning_content"
+                )
 
                 if isinstance(reasoning, str) and reasoning and writer is not None:
-                    writer({"event": "thinking", "content": reasoning})
+                    try:
+                        writer(
+                            {
+                                "event": "thinking",
+                                "content": reasoning,
+                            }
+                        )
+                    except Exception:
+                        logger.exception("Could not stream recovery reasoning.")
 
                 accumulated = chunk if accumulated is None else accumulated + chunk
 
@@ -132,6 +205,28 @@ class HomeAIAgent:
                 if isinstance(accumulated, AIMessageChunk)
                 else accumulated
             )
+
+            metadata = getattr(response, "response_metadata", {}) or {}
+
+            content = response.content
+            content_chars = (
+                len(content) if isinstance(content, str) else len(str(content))
+            )
+
+            logger.info(
+                "Recovery completed | model=%s | done_reason=%s | "
+                "eval_count=%s | content_chars=%d | usage=%s",
+                metadata.get("model"),
+                metadata.get("done_reason"),
+                metadata.get("eval_count"),
+                content_chars,
+                getattr(response, "usage_metadata", None),
+            )
+
+            if not has_answer(response):
+                raise RuntimeError(
+                    "Recovery model completed without producing an answer."
+                )
 
             return {"messages": [response]}
 
@@ -159,6 +254,28 @@ class HomeAIAgent:
             last = state["messages"][-1]
 
             if isinstance(last, AIMessage) and last.tool_calls:
+                tool_call_count = sum(
+                    len(message.tool_calls)
+                    for message in state["messages"]
+                    if isinstance(message, AIMessage)
+                )
+
+                logger.info(
+                    "Agent tool budget | used=%d | maximum=%d",
+                    tool_call_count,
+                    self.max_tool_calls,
+                )
+
+                if tool_call_count > self.max_tool_calls:
+                    logger.warning(
+                        "Tool-call budget exceeded. Routing to recovery."
+                    )
+
+                    if self.recovery_model is not None:
+                        return "recovery"
+
+                    return END
+
                 return "tools"
 
             if has_answer(last):
@@ -201,7 +318,14 @@ class HomeAIAgent:
             config={"recursion_limit": self.recursion_limit},
         )
         self.tool_calls_executed = any(
-            isinstance(message, ToolMessage) for message in result["messages"]
+            isinstance(message, ToolMessage)
+            and getattr(message, "name", None)
+            in {
+                "create_reminder",
+                "list_reminders",
+                "cancel_reminder",
+            }
+            for message in result["messages"]
         )
         return result["messages"][-1]
 
@@ -228,6 +352,20 @@ class HomeAIAgent:
                 last = node_messages[-1]
 
                 if node_name in ("agent", "recovery"):
+                    logger.info(
+                        "Agent stream update | node=%s | message_type=%s | "
+                        "content_type=%s | content_chars=%d | tool_calls=%d",
+                        node_name,
+                        type(last).__name__,
+                        type(last.content).__name__,
+                        (
+                            len(last.content)
+                            if isinstance(last.content, str)
+                            else len(str(last.content))
+                        ),
+                        len(getattr(last, "tool_calls", None) or []),
+                        )
+
                     if isinstance(last, AIMessage) and last.tool_calls:
                         for call in last.tool_calls:
                             yield {
@@ -243,7 +381,13 @@ class HomeAIAgent:
 
                 elif node_name == "tools":
                     for tool_message in node_messages:
-                        self.tool_calls_executed = True
+                        if getattr(tool_message, "name", None) in {
+                            "create_reminder",
+                            "list_reminders",
+                            "cancel_reminder",
+                        }:
+                            self.tool_calls_executed = True
+
                         yield {
                             "event": "tool_result",
                             "name": getattr(tool_message, "name", None) or "tool",
