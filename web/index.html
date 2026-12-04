@@ -77,6 +77,14 @@
 
         <button
           class="nav-button"
+          data-view="jobs"
+          type="button"
+        >
+          <span>▤</span> Jobs
+        </button>
+
+        <button
+          class="nav-button"
           data-view="inbox"
           type="button"
         >
@@ -290,6 +298,125 @@
               Home AI · Private · Self-hosted
             </div>
           </section>
+        </div>
+      </section>
+
+      <!-- Career profile / Job Assistant -->
+      <section id="jobsView" class="hidden">
+        <header class="welcome jobs-welcome">
+          <div>
+            <div class="eyebrow">JOB ASSISTANT · SOURCE OF TRUTH</div>
+            <h1>Career profile</h1>
+            <p class="muted">Maintain verified career information once. Home AI will use it for job matching and tailored resumes.</p>
+          </div>
+          <div class="profile-revision-pill" id="careerProfileRevision">Loading profile…</div>
+        </header>
+
+        <div class="jobs-layout">
+          <main class="profile-main">
+            <form id="careerProfileForm" novalidate>
+              <section class="profile-card">
+                <div class="profile-card-heading">
+                  <div><div class="eyebrow">01 · IDENTITY</div><h2>Personal details</h2></div>
+                  <span class="profile-card-hint">Contact and professional links</span>
+                </div>
+                <div class="profile-fields profile-fields-2">
+                  <div class="profile-field"><label for="careerFullName">Full name</label><input id="careerFullName" autocomplete="name" maxlength="200" placeholder="Your full name"></div>
+                  <div class="profile-field"><label for="careerEmail">Email</label><input id="careerEmail" type="email" autocomplete="email" maxlength="320" placeholder="you@example.com"></div>
+                  <div class="profile-field"><label for="careerPhone">Phone</label><input id="careerPhone" autocomplete="tel" maxlength="50" placeholder="+91 …"></div>
+                  <div class="profile-field"><label for="careerLocation">Current location</label><input id="careerLocation" maxlength="200" placeholder="City, Country"></div>
+                  <div class="profile-field"><label for="careerLinkedin">LinkedIn URL</label><input id="careerLinkedin" type="url" maxlength="2000" placeholder="https://linkedin.com/in/…"></div>
+                  <div class="profile-field"><label for="careerGithub">GitHub URL</label><input id="careerGithub" type="url" maxlength="2000" placeholder="https://github.com/…"></div>
+                  <div class="profile-field profile-field-full"><label for="careerPortfolio">Portfolio / personal website</label><input id="careerPortfolio" type="url" maxlength="2000" placeholder="https://…"></div>
+                </div>
+              </section>
+
+              <section class="profile-card">
+                <div class="profile-card-heading"><div><div class="eyebrow">02 · POSITIONING</div><h2>Professional summary</h2></div></div>
+                <div class="profile-field"><label for="careerHeadline">Professional headline</label><input id="careerHeadline" maxlength="300" placeholder="e.g. AI Engineer · Agentic Systems · Python"></div>
+                <div class="profile-field"><label for="careerSummary">Professional summary</label><textarea id="careerSummary" rows="5" maxlength="10000" placeholder="Write a factual summary of your experience, strengths and direction."></textarea></div>
+              </section>
+
+              <section class="profile-card">
+                <div class="profile-card-heading"><div><div class="eyebrow">03 · CAPABILITIES</div><h2>Skills and languages</h2></div><span class="profile-card-hint">One item per line or comma-separated</span></div>
+                <div class="profile-fields profile-fields-2">
+                  <div class="profile-field"><label for="careerSkills">Technical and professional skills</label><textarea id="careerSkills" rows="5" placeholder="Python&#10;FastAPI&#10;LangGraph&#10;PostgreSQL"></textarea></div>
+                  <div class="profile-field"><label for="careerLanguages">Languages</label><textarea id="careerLanguages" rows="5" placeholder="English&#10;Hindi"></textarea></div>
+                </div>
+              </section>
+
+              <section class="profile-card">
+                <div class="profile-card-heading"><div><div class="eyebrow">04 · EDUCATION</div><h2>Education</h2></div><button class="secondary-button compact-button" type="button" data-add-list="education">+ Add education</button></div>
+                <div id="educationEntries" class="profile-repeat-list"></div>
+              </section>
+
+              <section class="profile-card">
+                <div class="profile-card-heading"><div><div class="eyebrow">05 · EXPERIENCE</div><h2>Work experience</h2></div><button class="secondary-button compact-button" type="button" data-add-list="work_experience">+ Add experience</button></div>
+                <div id="experienceEntries" class="profile-repeat-list"></div>
+              </section>
+
+              <section class="profile-card">
+                <div class="profile-card-heading"><div><div class="eyebrow">06 · EARLY CAREER</div><h2>Internships</h2></div><button class="secondary-button compact-button" type="button" data-add-list="internships">+ Add internship</button></div>
+                <div id="internshipEntries" class="profile-repeat-list"></div>
+              </section>
+
+              <section class="profile-card">
+                <div class="profile-card-heading"><div><div class="eyebrow">07 · PORTFOLIO</div><h2>Projects</h2></div><button class="secondary-button compact-button" type="button" data-add-list="projects">+ Add project</button></div>
+                <div id="projectEntries" class="profile-repeat-list"></div>
+              </section>
+
+              <section class="profile-card">
+                <div class="profile-card-heading"><div><div class="eyebrow">08 · CREDENTIALS</div><h2>Certifications</h2></div><button class="secondary-button compact-button" type="button" data-add-list="certifications">+ Add certification</button></div>
+                <div id="certificationEntries" class="profile-repeat-list"></div>
+              </section>
+
+              <section class="profile-card">
+                <div class="profile-card-heading"><div><div class="eyebrow">09 · TARGETING</div><h2>Job preferences</h2></div><span class="profile-card-hint">Used to discover and filter jobs</span></div>
+                <div class="profile-fields profile-fields-2">
+                  <div class="profile-field"><label for="preferredTitles">Preferred job titles</label><textarea id="preferredTitles" rows="3" placeholder="AI Engineer&#10;ML Engineer"></textarea></div>
+                  <div class="profile-field"><label for="preferredIndustries">Industries</label><textarea id="preferredIndustries" rows="3" placeholder="Artificial Intelligence&#10;Software"></textarea></div>
+                  <div class="profile-field"><label for="preferredLocations">Preferred locations</label><textarea id="preferredLocations" rows="3" placeholder="Pune, India&#10;Remote"></textarea></div>
+                  <div class="profile-field"><label for="workArrangements">Work arrangements</label><textarea id="workArrangements" rows="3" placeholder="Remote&#10;Hybrid&#10;Office"></textarea></div>
+                  <div class="profile-field"><label for="excludedCompanies">Companies to exclude</label><textarea id="excludedCompanies" rows="3" placeholder="One company per line"></textarea></div>
+                  <div class="profile-field"><label for="experienceLevel">Experience level</label><input id="experienceLevel" maxlength="100" placeholder="Entry level, 1–3 years, etc."></div>
+                  <div class="profile-field"><label for="minimumSalary">Minimum salary (annual)</label><input id="minimumSalary" type="number" min="0" step="1" placeholder="e.g. 600000"></div>
+                  <div class="profile-field"><label for="targetSalary">Target salary (annual)</label><input id="targetSalary" type="number" min="0" step="1" placeholder="e.g. 900000"></div>
+                  <div class="profile-field"><label for="salaryCurrency">Salary currency</label><input id="salaryCurrency" maxlength="3" value="INR" placeholder="INR"></div>
+                </div>
+              </section>
+
+              <section class="profile-card">
+                <div class="profile-card-heading"><div><div class="eyebrow">10 · MASTER SOURCE</div><h2>Master resume</h2></div><span id="masterResumeFileLabel" class="profile-card-hint">No resume imported</span></div>
+                <p class="muted small profile-resume-note">Import a PDF with selectable text, TXT or Markdown. Home AI extracts the text into your profile; the original upload is not retained. You can review and edit the text below. Scanned PDFs and DOCX are not supported in this increment.</p>
+                <div class="resume-import-row">
+                  <input id="masterResumeUpload" type="file" accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown" class="profile-file-input">
+                  <button id="uploadMasterResumeButton" class="secondary-button" type="button">Import resume</button>
+                </div>
+                <div class="profile-field"><label for="masterResumeText">Verified master resume text</label><textarea id="masterResumeText" rows="12" maxlength="100000" placeholder="Paste your verified resume content here, or import a PDF/TXT/Markdown file above."></textarea></div>
+                <p class="muted tiny" id="resumeImportStatus">Only the extracted text is saved in your career profile revision history.</p>
+              </section>
+
+              <div class="profile-save-bar">
+                <label class="profile-field change-note-field" for="profileChangeNote">Revision note (optional)<input id="profileChangeNote" maxlength="500" placeholder="e.g. Updated project experience and job preferences"></label>
+                <div class="profile-save-actions"><span id="profileSaveStatus" class="muted small" role="status"></span><button id="saveCareerProfileButton" class="primary-button" type="submit">Save career profile</button></div>
+              </div>
+            </form>
+          </main>
+
+          <aside class="profile-aside">
+            <section class="profile-side-card">
+              <div class="eyebrow">PROFILE HEALTH</div>
+              <h2>Completeness</h2>
+              <div class="profile-progress-track"><div id="profileCompletenessBar" class="profile-progress-fill"></div></div>
+              <strong id="profileCompletenessText">0% complete</strong>
+              <p class="muted tiny">Completeness is a guidance indicator, not an assessment of your suitability.</p>
+            </section>
+            <section class="profile-side-card">
+              <div class="profile-card-heading"><div><div class="eyebrow">AUDIT TRAIL</div><h2>Profile history</h2></div><button id="refreshProfileHistoryButton" class="text-button" type="button">↻</button></div>
+              <div id="careerProfileHistory" class="profile-history-list"><div class="empty-state">Loading revisions…</div></div>
+              <pre id="profileRevisionPreview" class="profile-revision-preview hidden" aria-live="polite"></pre>
+            </section>
+          </aside>
         </div>
       </section>
 

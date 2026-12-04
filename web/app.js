@@ -18,6 +18,10 @@ let serviceWorkerRegistration = null;
 let deferredInstallPrompt = null;
 let refreshInterval = null;
 let availableModels = [];
+let careerProfileRevision = 0;
+let careerProfileLoaded = false;
+let careerProfileDirty = false;
+let careerProfileData = null;
 
 let defaultGenerationSettings = {
   model: null,
@@ -296,6 +300,8 @@ $("numPredictInput").addEventListener("change", () => {
 // ---------------------------------------------------------------------------
 
 function showPairing() {
+  careerProfileLoaded = false;
+  careerProfileDirty = false;
   $("pairingView").classList.remove("hidden");
   $("appView").classList.add("hidden");
 
@@ -321,6 +327,7 @@ function showApp() {
 function switchView(view) {
   $("chatView").classList.toggle("hidden", view !== "chat");
   $("inboxView").classList.toggle("hidden", view !== "inbox");
+  $("jobsView").classList.toggle("hidden", view !== "jobs");
 
   document.querySelectorAll(".nav-button").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === view);
@@ -328,9 +335,506 @@ function switchView(view) {
 }
 
 document.querySelectorAll(".nav-button").forEach((button) => {
-  button.addEventListener("click", () => {
-    switchView(button.dataset.view);
+  button.addEventListener("click", async () => {
+    const view = button.dataset.view;
+    switchView(view);
+    if (view === "jobs" && !careerProfileLoaded) {
+      await loadCareerProfile();
+    }
   });
+});
+
+
+// ---------------------------------------------------------------------------
+// Career profile / Job Assistant
+// ---------------------------------------------------------------------------
+
+const PROFILE_LIST_CONFIG = {
+  education: {
+    container: "educationEntries",
+    key: "education",
+    title: "Education",
+    required: ["institution"],
+    fields: [
+      ["institution", "Institution", "text", true],
+      ["degree", "Degree", "text"],
+      ["field_of_study", "Field of study", "text"],
+      ["location", "Location", "text"],
+      ["start_date", "Start date", "date"],
+      ["end_date", "End date", "date"],
+      ["grade", "Grade / GPA", "text"],
+      ["description", "Details", "textarea"],
+    ],
+  },
+  work_experience: {
+    container: "experienceEntries",
+    key: "work_experience",
+    title: "Work experience",
+    required: ["company", "title"],
+    fields: [
+      ["company", "Company", "text", true],
+      ["title", "Job title", "text", true],
+      ["location", "Location", "text"],
+      ["employment_type", "Employment type", "text"],
+      ["start_date", "Start date", "date"],
+      ["end_date", "End date", "date"],
+      ["summary", "Responsibilities / context", "textarea"],
+      ["achievements", "Achievements (one per line)", "listarea"],
+      ["technologies", "Technologies (one per line)", "listarea"],
+    ],
+    current: true,
+  },
+  internships: {
+    container: "internshipEntries",
+    key: "internships",
+    title: "Internship",
+    required: ["company", "title"],
+    fields: [
+      ["company", "Organization", "text", true],
+      ["title", "Internship role", "text", true],
+      ["location", "Location", "text"],
+      ["employment_type", "Type", "text"],
+      ["start_date", "Start date", "date"],
+      ["end_date", "End date", "date"],
+      ["summary", "Responsibilities / context", "textarea"],
+      ["achievements", "Achievements (one per line)", "listarea"],
+      ["technologies", "Technologies (one per line)", "listarea"],
+    ],
+    current: true,
+  },
+  projects: {
+    container: "projectEntries",
+    key: "projects",
+    title: "Project",
+    required: ["name"],
+    fields: [
+      ["name", "Project name", "text", true],
+      ["role", "Your role", "text"],
+      ["url", "Project URL", "url"],
+      ["description", "Description", "textarea"],
+      ["technologies", "Technologies (one per line)", "listarea"],
+      ["outcomes", "Outcomes (one per line)", "listarea"],
+    ],
+  },
+  certifications: {
+    container: "certificationEntries",
+    key: "certifications",
+    title: "Certification",
+    required: ["name"],
+    fields: [
+      ["name", "Certification name", "text", true],
+      ["issuer", "Issuer", "text"],
+      ["issue_date", "Issue date", "date"],
+      ["expiry_date", "Expiry date", "date"],
+      ["credential_id", "Credential ID", "text"],
+      ["credential_url", "Credential URL", "url"],
+    ],
+  },
+};
+
+function escapeProfileHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[character]);
+}
+
+function valueForInput(value) {
+  if (value == null) return "";
+  if (Array.isArray(value)) return value.join("\n");
+  return String(value);
+}
+
+function renderProfileField(field, item = {}) {
+  const [name, label, type, required] = field;
+  const value = item[name];
+  const escaped = escapeProfileHtml(valueForInput(value));
+  const requiredAttr = required ? " required" : "";
+  const inputType = type === "date" || type === "url" ? type : "text";
+  const control = type === "textarea" || type === "listarea"
+    ? `<textarea data-field="${name}" rows="${type === "listarea" ? 2 : 3}" placeholder="${escapeProfileHtml(label)}">${escaped}</textarea>`
+    : `<input data-field="${name}" type="${inputType}" value="${escaped}"${requiredAttr}>`;
+  return `<div class="profile-field"><label>${escapeProfileHtml(label)}</label>${control}</div>`;
+}
+
+function renderProfileEntry(section, item = {}, index = 0) {
+  const config = PROFILE_LIST_CONFIG[section];
+  const fields = config.fields.map((field) => renderProfileField(field, item)).join("");
+  const current = config.current
+    ? `<label class="profile-current-check"><input data-field="is_current" type="checkbox" ${item.is_current ? "checked" : ""}> Currently in this role</label>`
+    : "";
+  return `<article class="profile-entry" data-profile-entry="${section}">
+    <div class="profile-entry-heading"><strong>${escapeProfileHtml(config.title)} ${index + 1}</strong><button type="button" class="text-button remove-entry-button" data-remove-entry>Remove</button></div>
+    <div class="profile-fields profile-fields-2">${fields}</div>${current}
+  </article>`;
+}
+
+function renderProfileEntries(section, entries = []) {
+  const config = PROFILE_LIST_CONFIG[section];
+  const container = $(config.container);
+  container.replaceChildren();
+  if (!entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "profile-list-empty";
+    empty.textContent = `No ${config.title.toLowerCase()} added yet.`;
+    container.append(empty);
+    return;
+  }
+  container.innerHTML = entries.map((item, index) => renderProfileEntry(section, item, index)).join("");
+}
+
+function splitProfileList(value, commaSeparated = false) {
+  const pattern = commaSeparated ? /[\n,]+/ : /\r?\n/;
+  return String(value || "").split(pattern).map((item) => item.trim()).filter(Boolean);
+}
+
+function setProfileInput(id, value) {
+  const element = $(id);
+  if (element) element.value = value == null ? "" : String(value);
+}
+
+function populateCareerProfile(profile = {}) {
+  careerProfileData = profile;
+  const personal = profile.personal || {};
+  setProfileInput("careerFullName", personal.full_name);
+  setProfileInput("careerEmail", personal.email);
+  setProfileInput("careerPhone", personal.phone);
+  setProfileInput("careerLocation", personal.current_location);
+  setProfileInput("careerLinkedin", personal.linkedin_url);
+  setProfileInput("careerGithub", personal.github_url);
+  setProfileInput("careerPortfolio", personal.portfolio_url);
+  setProfileInput("careerHeadline", profile.professional_headline);
+  setProfileInput("careerSummary", profile.professional_summary);
+  setProfileInput("careerSkills", valueForInput(profile.skills));
+  setProfileInput("careerLanguages", valueForInput(profile.languages));
+
+  const preferences = profile.preferences || {};
+  setProfileInput("preferredTitles", valueForInput(preferences.preferred_titles));
+  setProfileInput("preferredIndustries", valueForInput(preferences.industries));
+  setProfileInput("preferredLocations", valueForInput(preferences.preferred_locations));
+  setProfileInput("workArrangements", valueForInput(preferences.work_arrangements));
+  setProfileInput("excludedCompanies", valueForInput(preferences.excluded_companies));
+  setProfileInput("experienceLevel", preferences.experience_level);
+  setProfileInput("minimumSalary", preferences.minimum_salary);
+  setProfileInput("targetSalary", preferences.target_salary);
+  setProfileInput("salaryCurrency", preferences.salary_currency || "INR");
+
+  renderProfileEntries("education", profile.education || []);
+  renderProfileEntries("work_experience", profile.work_experience || []);
+  renderProfileEntries("internships", profile.internships || []);
+  renderProfileEntries("projects", profile.projects || []);
+  renderProfileEntries("certifications", profile.certifications || []);
+  setProfileInput("masterResumeText", profile.master_resume_text);
+  $("masterResumeFileLabel").textContent = profile.master_resume_filename || "No resume imported";
+  $("resumeImportStatus").textContent = profile.master_resume_uploaded_at
+    ? `Imported ${new Date(profile.master_resume_uploaded_at).toLocaleString()}. Extracted text is stored in your profile history.`
+    : "Only the extracted text is saved in your career profile revision history.";
+  updateProfileCompleteness(profile);
+}
+
+function readRepeatedProfileEntries(section) {
+  const config = PROFILE_LIST_CONFIG[section];
+  const rows = [...$(config.container).querySelectorAll("[data-profile-entry]")];
+  const output = [];
+  for (const row of rows) {
+    const item = {};
+    let hasAnyValue = false;
+    for (const [name, , type] of config.fields) {
+      const control = row.querySelector(`[data-field="${name}"]`);
+      let value = control?.value?.trim() ?? "";
+      if (type === "listarea") value = splitProfileList(value, false);
+      else if (value === "") value = null;
+      if (Array.isArray(value) ? value.length > 0 : value !== null) hasAnyValue = true;
+      item[name] = value;
+    }
+    if (config.current) {
+      item.is_current = Boolean(row.querySelector('[data-field="is_current"]')?.checked);
+      if (item.is_current) hasAnyValue = true;
+      if (item.is_current) item.end_date = null;
+    }
+    if (!hasAnyValue) continue;
+    for (const required of config.required) {
+      if (!item[required]) {
+        throw new Error(`${config.title} entry is missing ${required.replaceAll("_", " ")}.`);
+      }
+    }
+    output.push(item);
+  }
+  return output;
+}
+
+function collectCareerProfile() {
+  const optional = (id) => $(id).value.trim() || null;
+  const integerOrNull = (id) => {
+    const value = $(id).value.trim();
+    if (!value) return null;
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error(`${id} must be a non-negative whole number.`);
+    return parsed;
+  };
+  const masterResumeText = optional("masterResumeText");
+  const salaryCurrency = ($( "salaryCurrency").value.trim() || "INR").toUpperCase();
+  if (salaryCurrency.length !== 3) throw new Error("Salary currency must be a three-letter code such as INR or USD.");
+  const profile = {
+    personal: {
+      full_name: optional("careerFullName"),
+      email: optional("careerEmail"),
+      phone: optional("careerPhone"),
+      current_location: optional("careerLocation"),
+      linkedin_url: optional("careerLinkedin"),
+      github_url: optional("careerGithub"),
+      portfolio_url: optional("careerPortfolio"),
+    },
+    professional_headline: optional("careerHeadline"),
+    professional_summary: optional("careerSummary"),
+    skills: splitProfileList($("careerSkills").value, true),
+    languages: splitProfileList($("careerLanguages").value, true),
+    education: readRepeatedProfileEntries("education"),
+    work_experience: readRepeatedProfileEntries("work_experience"),
+    internships: readRepeatedProfileEntries("internships"),
+    projects: readRepeatedProfileEntries("projects"),
+    certifications: readRepeatedProfileEntries("certifications"),
+    preferences: {
+      preferred_titles: splitProfileList($("preferredTitles").value, true),
+      industries: splitProfileList($("preferredIndustries").value, true),
+      preferred_locations: splitProfileList($("preferredLocations").value, true),
+      work_arrangements: splitProfileList($("workArrangements").value, true),
+      excluded_companies: splitProfileList($("excludedCompanies").value, true),
+      experience_level: optional("experienceLevel"),
+      minimum_salary: integerOrNull("minimumSalary"),
+      target_salary: integerOrNull("targetSalary"),
+      salary_currency: salaryCurrency,
+    },
+    master_resume_text: masterResumeText,
+    master_resume_filename: masterResumeText ? (careerProfileData?.master_resume_filename || null) : null,
+    master_resume_uploaded_at: masterResumeText ? (careerProfileData?.master_resume_uploaded_at || null) : null,
+  };
+  return profile;
+}
+
+function updateProfileCompleteness(profile) {
+  const checks = [
+    Boolean(profile.personal?.full_name), Boolean(profile.personal?.email),
+    Boolean(profile.professional_headline || profile.professional_summary),
+    (profile.skills || []).length > 0, (profile.education || []).length > 0,
+    (profile.work_experience || []).length + (profile.internships || []).length > 0,
+    (profile.projects || []).length > 0, (profile.certifications || []).length > 0,
+    (profile.preferences?.preferred_titles || []).length > 0,
+    Boolean(profile.master_resume_text),
+  ];
+  const percent = Math.round(checks.filter(Boolean).length / checks.length * 100);
+  $("profileCompletenessBar").style.width = `${percent}%`;
+  $("profileCompletenessText").textContent = `${percent}% complete`;
+}
+
+function updateProfileRevisionLabel(revision, updatedAt) {
+  careerProfileRevision = revision || 0;
+  $("careerProfileRevision").textContent = careerProfileRevision
+    ? `Revision ${careerProfileRevision}${updatedAt ? ` · ${new Date(updatedAt).toLocaleDateString()}` : ""}`
+    : "Not saved yet";
+}
+
+async function loadCareerProfile() {
+  $("profileSaveStatus").textContent = "Loading…";
+  try {
+    const result = await api("/jobs/profile");
+    populateCareerProfile(result.profile || {});
+    updateProfileRevisionLabel(result.revision, result.updated_at);
+    careerProfileLoaded = true;
+    $("profileSaveStatus").textContent = "";
+    await loadCareerProfileHistory();
+  } catch (error) {
+    $("profileSaveStatus").textContent = error.message;
+  }
+}
+
+async function loadCareerProfileHistory() {
+  const container = $("careerProfileHistory");
+  try {
+    const revisions = await api("/jobs/profile/revisions?limit=20");
+    container.replaceChildren();
+    if (!revisions.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No saved revisions yet.";
+      container.append(empty);
+      return;
+    }
+    for (const revision of revisions) {
+      const row = document.createElement("div");
+      row.className = "profile-history-row";
+      const info = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = `Revision ${revision.revision}`;
+      const note = document.createElement("span");
+      note.textContent = revision.change_note || "Profile update";
+      const date = document.createElement("small");
+      date.textContent = new Date(revision.created_at).toLocaleString();
+      info.append(title, note, date);
+      const view = document.createElement("button");
+      view.type = "button";
+      view.className = "text-button";
+      view.textContent = "View";
+      view.dataset.profileRevision = String(revision.revision);
+      row.append(info, view);
+      container.append(row);
+    }
+  } catch (error) {
+    container.textContent = error.message;
+  }
+}
+
+async function showCareerProfileRevision(revisionNumber) {
+  const preview = $("profileRevisionPreview");
+  try {
+    const result = await api(`/jobs/profile/revisions/${revisionNumber}`);
+    preview.textContent = JSON.stringify({
+      revision: result.revision,
+      created_at: result.created_at,
+      change_note: result.change_note,
+      profile: result.profile,
+    }, null, 2);
+    preview.classList.remove("hidden");
+  } catch (error) {
+    toast(`Could not load revision: ${error.message}`);
+  }
+}
+
+$("careerProfileForm").addEventListener("input", () => {
+  careerProfileDirty = true;
+  $("profileSaveStatus").textContent = "Unsaved changes";
+});
+
+$("careerProfileForm").addEventListener("change", () => {
+  careerProfileDirty = true;
+  $("profileSaveStatus").textContent = "Unsaved changes";
+});
+
+$("careerProfileForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("saveCareerProfileButton");
+  button.disabled = true;
+  $("profileSaveStatus").textContent = "Saving…";
+  try {
+    const profile = collectCareerProfile();
+    if (profile.preferences.target_salary !== null && profile.preferences.minimum_salary !== null && profile.preferences.target_salary < profile.preferences.minimum_salary) {
+      throw new Error("Target salary cannot be lower than minimum salary.");
+    }
+    const result = await api("/jobs/profile", {
+      method: "PUT",
+      body: JSON.stringify({ profile, change_note: $("profileChangeNote").value.trim() || null }),
+    });
+    populateCareerProfile(result.profile);
+    updateProfileRevisionLabel(result.revision, result.updated_at);
+    $("profileChangeNote").value = "";
+    careerProfileDirty = false;
+    careerProfileLoaded = true;
+    $("profileSaveStatus").textContent = "Saved";
+    toast(`Career profile saved as revision ${result.revision}.`);
+    await loadCareerProfileHistory();
+  } catch (error) {
+    $("profileSaveStatus").textContent = error.message;
+    toast(`Profile not saved: ${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("jobsView").addEventListener("click", async (event) => {
+  const addButton = event.target.closest("[data-add-list]");
+  if (addButton) {
+    careerProfileDirty = true;
+    $("profileSaveStatus").textContent = "Unsaved changes";
+    const section = addButton.dataset.addList;
+    const config = PROFILE_LIST_CONFIG[section];
+    if (!config) return;
+    const container = $(config.container);
+    container.querySelector(".profile-list-empty")?.remove();
+    const rows = container.querySelectorAll("[data-profile-entry]");
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML = renderProfileEntry(section, {}, rows.length);
+    container.append(wrapper.firstElementChild);
+    wrapper.remove();
+    return;
+  }
+
+  const removeButton = event.target.closest("[data-remove-entry]");
+  if (removeButton) {
+    careerProfileDirty = true;
+    $("profileSaveStatus").textContent = "Unsaved changes";
+    const entry = removeButton.closest("[data-profile-entry]");
+    const section = entry?.dataset.profileEntry;
+    entry?.remove();
+    if (section) {
+      const config = PROFILE_LIST_CONFIG[section];
+      const container = $(config.container);
+      const remaining = container.querySelectorAll("[data-profile-entry]").length;
+      if (!remaining) {
+        const empty = document.createElement("div");
+        empty.className = "profile-list-empty";
+        empty.textContent = `No ${config.title.toLowerCase()} added yet.`;
+        container.append(empty);
+      } else {
+        [...container.querySelectorAll("[data-profile-entry]")].forEach((row, index) => {
+          const title = row.querySelector(".profile-entry-heading strong");
+          if (title) title.textContent = `${config.title} ${index + 1}`;
+        });
+      }
+    }
+    return;
+  }
+
+  const revisionButton = event.target.closest("[data-profile-revision]");
+  if (revisionButton) await showCareerProfileRevision(revisionButton.dataset.profileRevision);
+});
+
+$("refreshProfileHistoryButton").addEventListener("click", loadCareerProfileHistory);
+
+$("uploadMasterResumeButton").addEventListener("click", async () => {
+  if (careerProfileDirty) {
+    toast("Save your profile changes before importing a resume.");
+    return;
+  }
+  const file = $("masterResumeUpload").files?.[0];
+  if (!file) {
+    toast("Choose a PDF, TXT or Markdown resume first.");
+    return;
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    toast("Resume uploads are limited to 8 MB.");
+    return;
+  }
+  const button = $("uploadMasterResumeButton");
+  button.disabled = true;
+  $("resumeImportStatus").textContent = "Extracting resume text…";
+  try {
+    const response = await fetch(`${API}/jobs/profile/resume?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    });
+    const bodyText = await response.text();
+    let result;
+    try { result = bodyText ? JSON.parse(bodyText) : null; } catch { result = { detail: bodyText }; }
+    if (response.status === 401) {
+      showPairing();
+      throw new Error("Your session has expired. Please pair again.");
+    }
+    if (!response.ok) throw new Error(result?.detail || `Upload failed (${response.status})`);
+    populateCareerProfile(result.profile);
+    updateProfileRevisionLabel(result.revision, result.updated_at);
+    careerProfileLoaded = true;
+    careerProfileDirty = false;
+    await loadCareerProfileHistory();
+    $("resumeImportStatus").textContent = `Imported ${file.name}. Review the extracted text, then save any edits.`;
+    $("masterResumeUpload").value = "";
+    toast("Master resume text imported and saved as a profile revision.");
+  } catch (error) {
+    $("resumeImportStatus").textContent = error.message;
+    toast(`Resume import failed: ${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
 });
 
 // ---------------------------------------------------------------------------

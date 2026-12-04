@@ -15,7 +15,7 @@ from app.scheduler.worker import SchedulerWorker
 from app.notifications.worker import NotificationWorker
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
-from app.api.routes import pwa
+from app.api.routes import pwa, job_assistant
 
 # Importing this module registers the available task handlers.
 import app.scheduler.tasks  # noqa: F401
@@ -85,6 +85,7 @@ app = FastAPI(
 app.include_router(health.router)
 app.include_router(router.router)
 app.include_router(pwa.router)
+app.include_router(job_assistant.router)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_DIR.mkdir(parents=True, exist_ok=True)
