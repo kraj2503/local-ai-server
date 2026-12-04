@@ -63,6 +63,13 @@ class Settings(BaseSettings):
     pwa_session_ttl_seconds: int = 2592000
     pwa_allowed_origin: str | None = None
 
+    # Job discovery defaults: four daily runs in the user's configured timezone.
+    job_discovery_schedule_enabled: bool = True
+    job_discovery_cron: str = "0 7,11,15,19 * * *"
+    job_discovery_timezone: str = "Asia/Kolkata"
+    job_discovery_results_per_query: int = Field(default=8, ge=1, le=10)
+    job_discovery_max_jobs: int = Field(default=12, ge=1, le=30)
+
 
 @lru_cache
 def get_settings() -> Settings:

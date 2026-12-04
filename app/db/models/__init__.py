@@ -1,4 +1,5 @@
 from app.db.models.career_profile import CareerProfile, CareerProfileRevision
+from app.db.models.job_listing import JobDiscoveryRun, JobListing, JobMatch
 from app.db.models.conversation import Conversation
 from app.db.models.message import Message
 from app.db.models.memory import Memory
@@ -13,6 +14,9 @@ from app.db.models.notification_delivery import NotificationDelivery
 __all__ = [
     "CareerProfile",
     "CareerProfileRevision",
+    "JobListing",
+    "JobMatch",
+    "JobDiscoveryRun",
     "Conversation",
     "Message",
     "Memory",

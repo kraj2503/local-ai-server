@@ -22,6 +22,9 @@ let careerProfileRevision = 0;
 let careerProfileLoaded = false;
 let careerProfileDirty = false;
 let careerProfileData = null;
+let jobOpeningsLoaded = false;
+let jobDiscoveryRunning = false;
+let jobOpeningsSearchTimer = null;
 
 let defaultGenerationSettings = {
   model: null,
@@ -834,6 +837,238 @@ $("uploadMasterResumeButton").addEventListener("click", async () => {
     toast(`Resume import failed: ${error.message}`);
   } finally {
     button.disabled = false;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Job discovery and matching
+// ---------------------------------------------------------------------------
+
+function switchJobsPanel(panel) {
+  const showProfile = panel !== "openings";
+  $("careerProfilePanel").classList.toggle("hidden", !showProfile);
+  $("jobOpeningsPanel").classList.toggle("hidden", showProfile);
+  $("careerProfileTab").classList.toggle("active", showProfile);
+  $("jobOpeningsTab").classList.toggle("active", !showProfile);
+  $("careerProfileTab").setAttribute("aria-selected", String(showProfile));
+  $("jobOpeningsTab").setAttribute("aria-selected", String(!showProfile));
+  if (!showProfile && !jobOpeningsLoaded) loadJobOpeningsPage();
+}
+
+function safeExternalUrl(value) {
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderJobOpenings(items) {
+  const container = $("jobOpeningsList");
+  container.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "No saved openings match these filters. Run discovery or adjust your filters.";
+    container.append(empty);
+    return;
+  }
+
+  for (const job of items) {
+    const card = document.createElement("article");
+    card.className = "job-opening-card";
+
+    const header = document.createElement("div");
+    header.className = "job-opening-header";
+    const headingWrap = document.createElement("div");
+    const title = document.createElement("h3");
+    title.textContent = job.title || "Untitled vacancy";
+    const company = document.createElement("p");
+    company.className = "job-opening-company";
+    company.textContent = [job.company, job.location].filter(Boolean).join(" · ") || job.source_domain;
+    headingWrap.append(title, company);
+
+    const score = document.createElement("span");
+    const scoreValue = job.match?.score;
+    score.className = `job-match-score ${job.match?.category || "unscored"}`;
+    score.textContent = Number.isInteger(scoreValue) ? `${scoreValue}% match` : "Not scored";
+    header.append(headingWrap, score);
+    card.append(header);
+
+    const meta = document.createElement("div");
+    meta.className = "job-opening-meta";
+    [job.source_domain, job.employment_type, job.work_arrangement, job.experience_required, job.salary_text]
+      .filter(Boolean)
+      .forEach((value) => {
+        const chip = document.createElement("span");
+        chip.textContent = value;
+        meta.append(chip);
+      });
+    card.append(meta);
+
+    if (job.match?.reasons?.length) {
+      const reasons = document.createElement("ul");
+      reasons.className = "job-match-reasons";
+      for (const reason of job.match.reasons.slice(0, 3)) {
+        const item = document.createElement("li");
+        item.textContent = reason;
+        reasons.append(item);
+      }
+      card.append(reasons);
+    }
+
+    if (job.match?.missing_skills?.length) {
+      const missing = document.createElement("p");
+      missing.className = "job-missing-skills";
+      missing.textContent = `Skills not found in profile: ${job.match.missing_skills.join(", ")}`;
+      card.append(missing);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "job-opening-actions-row";
+    const sourceUrl = safeExternalUrl(job.application_url);
+    if (sourceUrl) {
+      const link = document.createElement("a");
+      link.className = "secondary-button compact-button";
+      link.href = sourceUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Open original listing ↗";
+      actions.append(link);
+    }
+    const details = document.createElement("details");
+    details.className = "job-opening-details";
+    const summary = document.createElement("summary");
+    summary.textContent = "View extracted description";
+    const description = document.createElement("p");
+    description.textContent = job.description || "No description stored.";
+    details.append(summary, description);
+    actions.append(details);
+    card.append(actions);
+    container.append(card);
+  }
+}
+
+async function loadJobOpenings() {
+  const params = new URLSearchParams({ limit: "50", offset: "0" });
+  const query = $("jobOpeningsSearch").value.trim();
+  const category = $("jobOpeningsCategory").value;
+  const minScore = $("jobOpeningsMinScore").value;
+  if (query) params.set("q", query);
+  if (category) params.set("category", category);
+  if (minScore) params.set("min_score", minScore);
+  const result = await api(`/jobs/openings?${params.toString()}`);
+  renderJobOpenings(result.items || []);
+  $("jobOpeningsCount").textContent = `${result.total || 0} saved opening${result.total === 1 ? "" : "s"}`;
+  jobOpeningsLoaded = true;
+}
+
+async function loadJobDiscoveryStatus() {
+  try {
+    const result = await api("/jobs/discovery/status");
+    const nextRun = result.next_run_at ? new Date(result.next_run_at).toLocaleString() : "not scheduled";
+    $("jobDiscoveryStatus").textContent = result.enabled
+      ? `Automatic discovery is enabled · ${result.cron_expression} (${result.timezone}) · Next run ${nextRun}`
+      : `Automatic discovery is not enabled · ${result.cron_expression} (${result.timezone})`;
+  } catch (error) {
+    $("jobDiscoveryStatus").textContent = `Could not load discovery schedule: ${error.message}`;
+  }
+}
+
+async function loadJobDiscoveryRuns() {
+  try {
+    const runs = await api("/jobs/discovery/runs?limit=10");
+    const container = $("jobDiscoveryRuns");
+    container.replaceChildren();
+    if (!runs.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No discovery runs yet.";
+      container.append(empty);
+      return;
+    }
+    for (const run of runs) {
+      const row = document.createElement("div");
+      row.className = "job-run-row";
+      const summary = document.createElement("div");
+      const heading = document.createElement("strong");
+      heading.textContent = `${run.trigger} · ${run.status}`;
+      const time = document.createElement("span");
+      time.textContent = run.started_at ? new Date(run.started_at).toLocaleString() : "Unknown time";
+      summary.append(heading, time);
+      const counts = document.createElement("span");
+      counts.className = "muted small";
+      counts.textContent = `${run.inserted_count} new · ${run.updated_count} updated · ${run.duplicate_count} duplicates · ${run.rejected_count} filtered`;
+      row.append(summary, counts);
+      if (run.errors?.length) {
+        const errors = document.createElement("details");
+        const label = document.createElement("summary");
+        label.textContent = `${run.errors.length} warning(s)`;
+        const text = document.createElement("p");
+        text.textContent = run.errors.join("\n");
+        errors.append(label, text);
+        row.append(errors);
+      }
+      container.append(row);
+    }
+  } catch (error) {
+    $("jobDiscoveryRuns").textContent = `Could not load discovery history: ${error.message}`;
+  }
+}
+
+async function loadJobOpeningsPage() {
+  $("jobOpeningsList").textContent = "Loading saved job openings…";
+  await Promise.all([
+    loadJobOpenings().catch((error) => {
+      $("jobOpeningsList").textContent = `Could not load job openings: ${error.message}`;
+    }),
+    loadJobDiscoveryStatus(),
+    loadJobDiscoveryRuns(),
+  ]);
+}
+
+$("careerProfileTab").addEventListener("click", () => switchJobsPanel("profile"));
+$("jobOpeningsTab").addEventListener("click", () => switchJobsPanel("openings"));
+$("refreshJobOpeningsButton").addEventListener("click", () => loadJobOpeningsPage());
+$("refreshJobRunsButton").addEventListener("click", () => loadJobDiscoveryRuns());
+
+for (const id of ["jobOpeningsSearch", "jobOpeningsCategory", "jobOpeningsMinScore"]) {
+  $(id).addEventListener(id === "jobOpeningsSearch" ? "input" : "change", () => {
+    if (jobOpeningsSearchTimer) clearTimeout(jobOpeningsSearchTimer);
+    jobOpeningsSearchTimer = setTimeout(() => {
+      loadJobOpenings().catch((error) => toast(`Could not filter openings: ${error.message}`));
+    }, id === "jobOpeningsSearch" ? 300 : 0);
+  });
+}
+
+$("runJobDiscoveryButton").addEventListener("click", async () => {
+  if (jobDiscoveryRunning) return;
+  if (careerProfileDirty) {
+    toast("Save your career profile before running job discovery.");
+    switchJobsPanel("profile");
+    return;
+  }
+  const button = $("runJobDiscoveryButton");
+  jobDiscoveryRunning = true;
+  button.disabled = true;
+  button.textContent = "Searching and verifying…";
+  $("jobDiscoveryStatus").textContent = "Searching public job sources and verifying individual listings. This may take a little while.";
+  try {
+    const result = await api("/jobs/discovery/run", {
+      method: "POST",
+      body: JSON.stringify({ max_jobs: 12 }),
+    });
+    $("jobDiscoveryStatus").textContent = `Run ${result.status}: ${result.inserted_count} new · ${result.updated_count} updated · ${result.duplicate_count} duplicates · ${result.rejected_count} non-job pages filtered.`;
+    await loadJobOpeningsPage();
+    toast(`Job discovery finished: ${result.inserted_count} new openings.`);
+  } catch (error) {
+    $("jobDiscoveryStatus").textContent = error.message;
+    toast(`Job discovery failed: ${error.message}`);
+  } finally {
+    jobDiscoveryRunning = false;
+    button.disabled = false;
+    button.textContent = "Search for jobs now";
   }
 });
 

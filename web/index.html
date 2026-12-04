@@ -312,6 +312,12 @@
           <div class="profile-revision-pill" id="careerProfileRevision">Loading profile…</div>
         </header>
 
+        <div class="jobs-subnav" role="tablist" aria-label="Job assistant sections">
+          <button id="careerProfileTab" class="jobs-subnav-button active" type="button" role="tab" aria-selected="true">Career profile</button>
+          <button id="jobOpeningsTab" class="jobs-subnav-button" type="button" role="tab" aria-selected="false">Job openings</button>
+        </div>
+
+        <div id="careerProfilePanel">
         <div class="jobs-layout">
           <main class="profile-main">
             <form id="careerProfileForm" novalidate>
@@ -418,6 +424,33 @@
             </section>
           </aside>
         </div>
+        </div>
+
+        <section id="jobOpeningsPanel" class="job-openings-panel hidden" role="tabpanel" aria-labelledby="jobOpeningsTab">
+          <div class="job-openings-toolbar">
+            <div>
+              <div class="eyebrow">PROFILE-DRIVEN DISCOVERY</div>
+              <h2>Relevant job openings</h2>
+              <p class="muted small">Listings are fetched from public sources, deduplicated and scored against your saved career profile. Review the source before applying.</p>
+            </div>
+            <div class="job-openings-actions">
+              <button id="refreshJobOpeningsButton" class="secondary-button" type="button">↻ Refresh</button>
+              <button id="runJobDiscoveryButton" class="primary-button" type="button">Search for jobs now</button>
+            </div>
+          </div>
+          <div class="job-discovery-status" id="jobDiscoveryStatus" role="status">Loading discovery schedule…</div>
+          <div class="job-openings-filters">
+            <div class="profile-field"><label for="jobOpeningsSearch">Search saved openings</label><input id="jobOpeningsSearch" type="search" maxlength="200" placeholder="Role, company, location or source"></div>
+            <div class="profile-field"><label for="jobOpeningsCategory">Match category</label><select id="jobOpeningsCategory"><option value="">All matches</option><option value="strong_match">Strong match</option><option value="possible_match">Possible match</option><option value="poor_match">Poor match</option></select></div>
+            <div class="profile-field"><label for="jobOpeningsMinScore">Minimum score</label><select id="jobOpeningsMinScore"><option value="">Any</option><option value="50">50+</option><option value="60">60+</option><option value="70">70+</option><option value="80">80+</option></select></div>
+          </div>
+          <div class="job-openings-count muted small" id="jobOpeningsCount">No results loaded.</div>
+          <div id="jobOpeningsList" class="job-openings-list"><div class="empty-state">Run job discovery to find opportunities matching your profile.</div></div>
+          <section class="profile-card job-run-history-card">
+            <div class="profile-card-heading"><div><div class="eyebrow">AUTOMATION AUDIT</div><h2>Discovery history</h2></div><button id="refreshJobRunsButton" class="text-button" type="button">↻</button></div>
+            <div id="jobDiscoveryRuns" class="job-discovery-runs"><div class="empty-state">No discovery runs yet.</div></div>
+          </section>
+        </section>
       </section>
 
       <!-- Inbox -->

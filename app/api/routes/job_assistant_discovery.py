@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.pwa_auth import require_pwa_session, verify_same_origin
+from app.db.models.career_profile import CareerProfile
+from app.db.models.job_listing import JobDiscoveryRun, JobListing, JobMatch
+from app.db.models.scheduled_job import ScheduledJob
+from app.db.session import get_db_session
+from app.job_assistant.discovery_service import JobDiscoveryService
+from app.schemas.job_assistant import (
+    JobDiscoveryRequest,
+    JobDiscoveryRunResponse,
+    JobDiscoveryStatusResponse,
+    JobListingListResponse,
+    JobListingResponse,
+    JobMatchSummary,
+)
+
+router = APIRouter(
+    prefix="/pwa/jobs",
+    tags=["Job Discovery"],
+    dependencies=[Depends(require_pwa_session)],
+)
+
+
+def _serialize_job(job: JobListing, match: JobMatch | None) -> JobListingResponse:
+    match_summary = JobMatchSummary()
+    if match is not None:
+        match_summary = JobMatchSummary(
+            score=match.score,
+            category=match.category,
+            matched_skills=match.matched_skills or [],
+            missing_skills=match.missing_skills or [],
+            reasons=match.reasons or [],
+            profile_revision=match.profile_revision,
+        )
+    return JobListingResponse(
+        id=job.id,
+        title=job.title,
+        company=job.company,
+        location=job.location,
+        source_domain=job.source_domain,
+        application_url=job.application_url,
+        salary_text=job.salary_text,
+        experience_required=job.experience_required,
+        employment_type=job.employment_type,
+        work_arrangement=job.work_arrangement,
+        posted_at=job.posted_at,
+        discovered_at=job.discovered_at,
+        last_seen_at=job.last_seen_at,
+        description=job.description,
+        required_skills=job.required_skills or [],
+        match=match_summary,
+    )
+
+
+@router.post("/discovery/run", response_model=JobDiscoveryRunResponse)
+async def run_job_discovery(
+    payload: JobDiscoveryRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+):
+    verify_same_origin(request)
+    try:
+        return await JobDiscoveryService(session).run(
+            max_jobs=payload.max_jobs,
+            trigger="manual",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/openings", response_model=JobListingListResponse)
+async def list_job_openings(
+    q: str | None = Query(default=None, max_length=200),
+    category: str | None = Query(default=None, pattern="^(strong_match|possible_match|poor_match)$"),
+    min_score: int | None = Query(default=None, ge=0, le=100),
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db_session),
+):
+    profile = await session.get(CareerProfile, 1)
+    profile_revision = profile.revision if profile is not None else 0
+    conditions = [JobListing.is_active.is_(True)]
+    if q:
+        pattern = f"%{q.strip()}%"
+        conditions.append(
+            or_(
+                JobListing.title.ilike(pattern),
+                JobListing.company.ilike(pattern),
+                JobListing.location.ilike(pattern),
+                JobListing.source_domain.ilike(pattern),
+                JobListing.description.ilike(pattern),
+            )
+        )
+    if category:
+        conditions.append(JobMatch.category == category)
+    if min_score is not None:
+        conditions.append(JobMatch.score >= min_score)
+
+    base = (
+        select(JobListing, JobMatch)
+        .outerjoin(
+            JobMatch,
+            and_(
+                JobMatch.job_id == JobListing.id,
+                JobMatch.profile_revision == profile_revision,
+            ),
+        )
+        .where(*conditions)
+    )
+    total_result = await session.execute(
+        select(func.count(JobListing.id))
+        .select_from(JobListing)
+        .outerjoin(
+            JobMatch,
+            and_(
+                JobMatch.job_id == JobListing.id,
+                JobMatch.profile_revision == profile_revision,
+            ),
+        )
+        .where(*conditions)
+    )
+    total = total_result.scalar_one()
+    rows_result = await session.execute(
+        base.order_by(
+            JobMatch.score.desc().nullslast(),
+            JobListing.discovered_at.desc(),
+        ).limit(limit).offset(offset)
+    )
+    rows = rows_result.all()
+    return JobListingListResponse(
+        items=[_serialize_job(job, match) for job, match in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/openings/{job_id}", response_model=JobListingResponse)
+async def get_job_opening(
+    job_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+):
+    profile = await session.get(CareerProfile, 1)
+    profile_revision = profile.revision if profile is not None else 0
+    result = await session.execute(
+        select(JobListing, JobMatch)
+        .outerjoin(
+            JobMatch,
+            and_(
+                JobMatch.job_id == JobListing.id,
+                JobMatch.profile_revision == profile_revision,
+            ),
+        )
+        .where(JobListing.id == job_id)
+    )
+    row = result.one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job opening not found.")
+    return _serialize_job(row[0], row[1])
+
+
+@router.get("/discovery/runs", response_model=list[JobDiscoveryRunResponse])
+async def list_discovery_runs(
+    limit: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_db_session),
+):
+    result = await session.execute(
+        select(JobDiscoveryRun)
+        .order_by(JobDiscoveryRun.started_at.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
+
+
+@router.get("/discovery/status", response_model=JobDiscoveryStatusResponse)
+async def discovery_status(session: AsyncSession = Depends(get_db_session)):
+    settings = get_settings()
+    scheduled = await session.execute(
+        select(ScheduledJob)
+        .where(
+            ScheduledJob.task_type == "job_discovery",
+        )
+        .limit(1)
+    )
+    schedule = scheduled.scalar_one_or_none()
+    last_run_result = await session.execute(
+        select(JobDiscoveryRun)
+        .order_by(JobDiscoveryRun.started_at.desc())
+        .limit(1)
+    )
+    last_run = last_run_result.scalar_one_or_none()
+    return JobDiscoveryStatusResponse(
+        enabled=bool(schedule and schedule.is_active),
+        cron_expression=(schedule.cron_expression if schedule else settings.job_discovery_cron),
+        timezone=(schedule.timezone if schedule else settings.job_discovery_timezone),
+        next_run_at=(schedule.next_run_at if schedule else None),
+        last_run=last_run,
+    )

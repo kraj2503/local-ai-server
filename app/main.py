@@ -16,9 +16,12 @@ from app.notifications.worker import NotificationWorker
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
 from app.api.routes import pwa, job_assistant
+from app.api.routes import job_assistant_discovery
+from app.job_assistant.scheduling import ensure_default_discovery_schedule
 
 # Importing this module registers the available task handlers.
 import app.scheduler.tasks  # noqa: F401
+import app.job_assistant.tasks  # noqa: F401
 
 
 logging.basicConfig(
@@ -33,6 +36,15 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting application...")
+
+    try:
+        created = await ensure_default_discovery_schedule(
+            get_session_factory(), settings
+        )
+        if created:
+            logger.info("Created default four-times-daily job discovery schedule.")
+    except Exception:
+        logger.exception("Could not ensure the default job discovery schedule.")
 
     worker = SchedulerWorker(
         session_factory=get_session_factory(),
@@ -86,6 +98,7 @@ app.include_router(health.router)
 app.include_router(router.router)
 app.include_router(pwa.router)
 app.include_router(job_assistant.router)
+app.include_router(job_assistant_discovery.router)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_DIR.mkdir(parents=True, exist_ok=True)
