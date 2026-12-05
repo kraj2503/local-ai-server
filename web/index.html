@@ -446,20 +446,28 @@
           </div>
           <div class="job-openings-count muted small" id="jobOpeningsCount">No results loaded.</div>
           <div id="jobOpeningsList" class="job-openings-list"><div class="empty-state">Run job discovery to find opportunities matching your profile.</div></div>
-          <section class="profile-card job-run-history-card">
-            <div class="profile-card-heading"><div><div class="eyebrow">FUNDING-LED COMPANY DISCOVERY</div><h2>Recently funded companies</h2></div></div>
+          <nav class="job-openings-pagination" id="jobOpeningsPagination" aria-label="Job openings pages">
+            <span class="muted small" id="jobOpeningsPageSummary">No openings to display</span>
+            <label class="job-page-size-label" for="jobOpeningsPageSize">Per page
+              <select id="jobOpeningsPageSize"><option value="5">5</option><option value="10" selected>10</option><option value="20">20</option></select>
+            </label>
+            <div class="job-page-controls" id="jobOpeningsPageControls"></div>
+          </nav>
+          <details class="profile-card job-run-history-card job-secondary-section">
+            <summary><span><span class="eyebrow">FUNDING-LED COMPANY DISCOVERY</span><strong>Recently funded companies</strong></span><span class="job-section-toggle">Show</span></summary>
             <p class="muted small">Public funding announcements are treated as company leads, not job vacancies. Home AI follows up on official hiring pages and only adds verified individual openings to your job list.</p>
             <div id="jobFundingLeads" class="job-discovery-runs"><div class="empty-state">No funding leads researched yet.</div></div>
-          </section>
-          <section class="profile-card job-run-history-card">
-            <div class="profile-card-heading"><div><div class="eyebrow">PUBLIC CONTACT RESEARCH</div><h2>Recruiting contacts</h2></div></div>
+          </details>
+          <details class="profile-card job-run-history-card job-secondary-section">
+            <summary><span><span class="eyebrow">PUBLIC CONTACT RESEARCH</span><strong>Recruiting contacts</strong></span><span class="job-section-toggle">Show</span></summary>
             <p class="muted small">Only publicly disclosed professional contact details are shown, with source evidence. No email addresses are guessed and no outreach is sent.</p>
             <div id="jobRecruiterContacts" class="job-discovery-runs"><div class="empty-state">Loading public recruiting contacts…</div></div>
-          </section>
-          <section class="profile-card job-run-history-card">
-            <div class="profile-card-heading"><div><div class="eyebrow">AUTOMATION AUDIT</div><h2>Discovery history</h2></div><button id="refreshJobRunsButton" class="text-button" type="button">↻</button></div>
+          </details>
+          <details class="profile-card job-run-history-card job-secondary-section">
+            <summary><span><span class="eyebrow">AUTOMATION AUDIT</span><strong>Discovery history</strong></span><span class="job-section-toggle">Show</span></summary>
+            <div class="job-secondary-actions"><button id="refreshJobRunsButton" class="text-button" type="button">↻ Refresh history</button></div>
             <div id="jobDiscoveryRuns" class="job-discovery-runs"><div class="empty-state">No discovery runs yet.</div></div>
-          </section>
+          </details>
         </section>
       </section>
 

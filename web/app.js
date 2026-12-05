@@ -25,6 +25,10 @@ let careerProfileData = null;
 let jobOpeningsLoaded = false;
 let jobDiscoveryRunning = false;
 let jobOpeningsSearchTimer = null;
+let jobOpeningsPage = 1;
+let jobOpeningsPageSize = 10;
+let jobOpeningsTotal = 0;
+let jobOpeningsRequestSequence = 0;
 
 let defaultGenerationSettings = {
   model: null,
@@ -898,32 +902,15 @@ function renderJobOpenings(items) {
 
     const meta = document.createElement("div");
     meta.className = "job-opening-meta";
-    [job.source_name || job.source_domain, job.source_type, job.verification_status, `${Math.round((job.extraction_confidence || 0) * 100)}% extraction confidence`, job.employment_type, job.work_arrangement, job.experience_required, job.salary_text]
+    [job.salary_text, job.work_arrangement, job.employment_type, job.experience_required]
       .filter(Boolean)
+      .slice(0, 4)
       .forEach((value) => {
         const chip = document.createElement("span");
         chip.textContent = value;
         meta.append(chip);
       });
-    card.append(meta);
-
-    if (job.match?.reasons?.length) {
-      const reasons = document.createElement("ul");
-      reasons.className = "job-match-reasons";
-      for (const reason of job.match.reasons.slice(0, 3)) {
-        const item = document.createElement("li");
-        item.textContent = reason;
-        reasons.append(item);
-      }
-      card.append(reasons);
-    }
-
-    if (job.match?.missing_skills?.length) {
-      const missing = document.createElement("p");
-      missing.className = "job-missing-skills";
-      missing.textContent = `Skills not found in profile: ${job.match.missing_skills.join(", ")}`;
-      card.append(missing);
-    }
+    if (meta.childElementCount) card.append(meta);
 
     const actions = document.createElement("div");
     actions.className = "job-opening-actions-row";
@@ -947,30 +934,117 @@ function renderJobOpenings(items) {
       link.textContent = "Open application page ↗";
       actions.append(link);
     }
+
     const details = document.createElement("details");
     details.className = "job-opening-details";
     const summary = document.createElement("summary");
-    summary.textContent = "View extracted description";
+    summary.textContent = "Match, source and description details";
+    details.append(summary);
+
+    const detailMeta = document.createElement("div");
+    detailMeta.className = "job-opening-meta job-opening-meta-secondary";
+    [job.source_name || job.source_domain, job.source_type, job.verification_status,
+      `${Math.round((job.extraction_confidence || 0) * 100)}% extraction confidence`]
+      .filter(Boolean)
+      .forEach((value) => {
+        const chip = document.createElement("span");
+        chip.textContent = value;
+        detailMeta.append(chip);
+      });
+    if (detailMeta.childElementCount) details.append(detailMeta);
+
+    if (job.match?.reasons?.length) {
+      const reasons = document.createElement("ul");
+      reasons.className = "job-match-reasons";
+      for (const reason of job.match.reasons.slice(0, 3)) {
+        const item = document.createElement("li");
+        item.textContent = reason;
+        reasons.append(item);
+      }
+      details.append(reasons);
+    }
+
+    if (job.match?.missing_skills?.length) {
+      const missing = document.createElement("p");
+      missing.className = "job-missing-skills";
+      missing.textContent = `Skills not found in profile: ${job.match.missing_skills.join(", ")}`;
+      details.append(missing);
+    }
+
     const description = document.createElement("p");
+    description.className = "job-opening-description";
     description.textContent = job.description || "No description stored.";
-    details.append(summary, description);
+    details.append(description);
     actions.append(details);
     card.append(actions);
     container.append(card);
   }
 }
 
+function renderJobOpeningsPagination() {
+  const controls = $("jobOpeningsPageControls");
+  const summary = $("jobOpeningsPageSummary");
+  if (!controls || !summary) return;
+  controls.replaceChildren();
+
+  const pageCount = Math.max(1, Math.ceil(jobOpeningsTotal / jobOpeningsPageSize));
+  const firstItem = jobOpeningsTotal ? (jobOpeningsPage - 1) * jobOpeningsPageSize + 1 : 0;
+  const lastItem = Math.min(jobOpeningsPage * jobOpeningsPageSize, jobOpeningsTotal);
+  summary.textContent = jobOpeningsTotal
+    ? `Showing ${firstItem}–${lastItem} of ${jobOpeningsTotal}`
+    : "No openings to display";
+
+  const addButton = (label, page, options = {}) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `job-page-button${options.active ? " active" : ""}`;
+    button.textContent = label;
+    button.disabled = Boolean(options.disabled);
+    if (options.active) button.setAttribute("aria-current", "page");
+    button.addEventListener("click", () => {
+      if (page === jobOpeningsPage || page < 1 || page > pageCount) return;
+      jobOpeningsPage = page;
+      loadJobOpenings().catch((error) => toast(`Could not load job page: ${error.message}`));
+    });
+    controls.append(button);
+  };
+
+  addButton("Previous", jobOpeningsPage - 1, { disabled: jobOpeningsPage <= 1 });
+  const startPage = Math.max(1, Math.min(jobOpeningsPage - 2, pageCount - 4));
+  const endPage = Math.min(pageCount, startPage + 4);
+  for (let page = startPage; page <= endPage; page += 1) {
+    addButton(String(page), page, { active: page === jobOpeningsPage });
+  }
+  addButton("Next", jobOpeningsPage + 1, { disabled: jobOpeningsPage >= pageCount });
+}
+
 async function loadJobOpenings() {
-  const params = new URLSearchParams({ limit: "50", offset: "0" });
+  const requestSequence = ++jobOpeningsRequestSequence;
+  const requestedPage = jobOpeningsPage;
+  const params = new URLSearchParams({
+    limit: String(jobOpeningsPageSize),
+    offset: String((requestedPage - 1) * jobOpeningsPageSize),
+  });
   const query = $("jobOpeningsSearch").value.trim();
   const category = $("jobOpeningsCategory").value;
   const minScore = $("jobOpeningsMinScore").value;
   if (query) params.set("q", query);
   if (category) params.set("category", category);
   if (minScore) params.set("min_score", minScore);
+
   const result = await api(`/jobs/openings?${params.toString()}`);
+  if (requestSequence !== jobOpeningsRequestSequence) return;
+
+  jobOpeningsTotal = Number(result.total || 0);
+  const pageCount = Math.max(1, Math.ceil(jobOpeningsTotal / jobOpeningsPageSize));
+  if (jobOpeningsPage > pageCount) {
+    jobOpeningsPage = pageCount;
+    return loadJobOpenings();
+  }
+
   renderJobOpenings(result.items || []);
-  $("jobOpeningsCount").textContent = `${result.total || 0} saved opening${result.total === 1 ? "" : "s"}`;
+  $("jobOpeningsCount").textContent = `${jobOpeningsTotal} saved opening${jobOpeningsTotal === 1 ? "" : "s"}`;
+  renderJobOpeningsPagination();
   jobOpeningsLoaded = true;
 }
 
@@ -1139,10 +1213,18 @@ for (const id of ["jobOpeningsSearch", "jobOpeningsCategory", "jobOpeningsMinSco
   $(id).addEventListener(id === "jobOpeningsSearch" ? "input" : "change", () => {
     if (jobOpeningsSearchTimer) clearTimeout(jobOpeningsSearchTimer);
     jobOpeningsSearchTimer = setTimeout(() => {
+      jobOpeningsPage = 1;
       loadJobOpenings().catch((error) => toast(`Could not filter openings: ${error.message}`));
     }, id === "jobOpeningsSearch" ? 300 : 0);
   });
 }
+
+$("jobOpeningsPageSize").addEventListener("change", () => {
+  const selected = Number.parseInt($("jobOpeningsPageSize").value, 10);
+  jobOpeningsPageSize = [5, 10, 20].includes(selected) ? selected : 10;
+  jobOpeningsPage = 1;
+  loadJobOpenings().catch((error) => toast(`Could not change page size: ${error.message}`));
+});
 
 $("runJobDiscoveryButton").addEventListener("click", async () => {
   if (jobDiscoveryRunning) return;
