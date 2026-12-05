@@ -1,0 +1,289 @@
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+from email.utils import parsedate_to_datetime
+import re
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from html import unescape
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+from bs4 import BeautifulSoup
+
+
+FEED_TIMEOUT = httpx.Timeout(18.0, connect=6.0)
+MAX_FEED_BYTES = 5 * 1024 * 1024
+USER_AGENT = "HomeAIResearch/1.0 (+personal job discovery; respects public feed terms)"
+
+
+def _plain(value: Any, limit: int = 12000) -> str:
+    if not isinstance(value, str):
+        return ""
+    soup = BeautifulSoup(unescape(value), "html.parser")
+    return " ".join(soup.get_text(" ", strip=True).split())[:limit]
+
+
+def _published_iso(value: Any) -> str | None:
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat()
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                parsed = parsedate_to_datetime(value)
+            except (TypeError, ValueError, OverflowError):
+                return value[:80]
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat()
+    return None
+
+
+def _safe_http_url(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = urlsplit(value.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            return None
+        if parsed.port not in (None, 80, 443):
+            return None
+        if parsed.hostname.casefold().endswith((".local", ".internal", ".localhost")):
+            return None
+        try:
+            address = ipaddress.ip_address(parsed.hostname)
+            if not address.is_global:
+                return None
+        except ValueError:
+            pass
+        return value.strip()[:2000]
+    except ValueError:
+        return None
+
+
+def _payload(*, source_url: str, title: str, company: str, description: str,
+             location: str = "", salary: str = "", employment: str = "",
+             arrangement: str = "") -> str:
+    headers = [f"Source URL: {source_url}", "Content type: Job feed", f"Title: {title}"]
+    body = ["Source attribution: Original job-board listing"]
+    if company:
+        body.append(f"Company: {company}")
+    if location:
+        body.append(f"Location: {location}")
+    if salary:
+        body.append(f"Salary: {salary}")
+    if employment:
+        body.append(f"Employment Type: {employment}")
+    if arrangement:
+        body.append(f"Work arrangement: {arrangement}")
+    body.extend(["Job Description", description])
+    return ("\n".join(headers) + "\n\n" + "\n".join(body))[:30000]
+
+
+def _normalize_feed_job(*, source_name: str, source_url: Any, title: Any, company: Any,
+                        description: Any, application_url: Any = None, location: Any = None,
+                        salary: Any = None, employment: Any = None, arrangement: Any = None,
+                        published: Any = None, provider_id: Any = None) -> dict[str, Any] | None:
+    url = _safe_http_url(source_url)
+    title_text = " ".join(str(title or "").split())[:500]
+    company_text = " ".join(str(company or "").split())[:300]
+    description_text = _plain(str(description or ""))
+    if not url or len(title_text) < 4 or len(company_text) < 2 or len(description_text) < 180:
+        return None
+    app_url = _safe_http_url(application_url) or url
+    location_text = " ".join(str(location or "").split())[:300] or None
+    salary_text = " ".join(str(salary or "").split())[:300] or None
+    employment_text = " ".join(str(employment or "").split())[:100] or None
+    arrangement_text = " ".join(str(arrangement or "").split())[:100] or None
+    payload = _payload(
+        source_url=url, title=title_text, company=company_text,
+        description=description_text, location=location_text or "",
+        salary=salary_text or "", employment=employment_text or "",
+        arrangement=arrangement_text or "",
+    )
+    return {
+        "url": url,
+        "title": title_text,
+        "snippet": description_text[:1200],
+        "published_date": published,
+        "source_name": source_name,
+        "source_type": "remote_job_board",
+        "application_url": app_url,
+        "_prefetched_payload": payload,
+        "_provider_id": str(provider_id or "")[:200],
+        "_attribution": source_name,
+    }
+
+
+async def _get(client: httpx.AsyncClient, url: str, *, params: dict[str, Any] | None = None) -> httpx.Response:
+    response = await client.get(url, params=params, headers={"User-Agent": USER_AGENT, "Accept": "application/json, application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.5"})
+    response.raise_for_status()
+    if len(response.content) > MAX_FEED_BYTES:
+        raise ValueError("feed_response_too_large")
+    return response
+
+
+def _himalayas_listing_url(job: dict[str, Any]) -> str | None:
+    for candidate in (job.get("url"), job.get("guid")):
+        if isinstance(candidate, str) and candidate.startswith(("https://", "http://")):
+            return candidate
+    guid = job.get("guid")
+    if isinstance(guid, str) and guid.startswith("/companies/"):
+        return "https://himalayas.app" + guid
+    if isinstance(guid, str) and "/" in guid and not guid.startswith(("http://", "https://")):
+        return "https://himalayas.app/companies/" + guid.strip("/")
+    company_slug = job.get("companySlug")
+    slug = job.get("slug")
+    if company_slug and slug:
+        return f"https://himalayas.app/companies/{quote(str(company_slug), safe='-_')}/jobs/{quote(str(slug), safe='-_')}"
+    return None
+
+
+def _profile_relevant(item: dict[str, Any], titles: list[str], skills: list[str]) -> bool:
+    text = f"{item.get('title') or ''} {item.get('snippet') or ''}".casefold()
+    generic = {"engineer", "developer", "software", "senior", "junior", "lead", "staff", "principal"}
+    for title in titles:
+        tokens = {token for token in re.findall(r"[a-z0-9+#.]+", title.casefold()) if len(token) > 1 and token not in generic}
+        if tokens and len(tokens & set(re.findall(r"[a-z0-9+#.]+", text))) / len(tokens) >= 0.5:
+            return True
+    skill_hits = sum(1 for skill in skills if skill.casefold() in text)
+    return skill_hits >= 2
+
+
+async def fetch_public_job_feeds(profile: Any, *, enabled: bool = True) -> tuple[list[dict[str, Any]], list[str]]:
+    """Fetch bounded public feeds; each adapter keeps original listing/apply links and attribution."""
+    if not enabled:
+        return [], []
+    titles = list(dict.fromkeys((profile.preferences.preferred_titles or [profile.professional_headline or ""])[:3]))
+    titles = [title for title in titles if title]
+    skills = list(dict.fromkeys((profile.skills or [])[:4]))
+    keyword = " ".join(titles[:2] + skills[:2]).strip() or "software engineer"
+    results: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    async with httpx.AsyncClient(timeout=FEED_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+        async def himalayas() -> list[dict[str, Any]]:
+            response = await _get(client, "https://himalayas.app/jobs/api/search", params={"q": keyword[:100], "country": "IN", "sort": "recent", "page": 1})
+            data = response.json()
+            jobs = data.get("jobs", []) if isinstance(data, dict) else []
+            normalized = []
+            for job in jobs[:20]:
+                if not isinstance(job, dict):
+                    continue
+                expiry = job.get("expiryDate")
+                try:
+                    if expiry and float(expiry) < datetime.now(timezone.utc).timestamp():
+                        continue
+                except (TypeError, ValueError):
+                    pass
+                salary = None
+                if job.get("minSalary") or job.get("maxSalary"):
+                    currency = str(job.get("currency") or "").strip()
+                    period = str(job.get("salaryPeriod") or "annual").strip()
+                    salary = f"{currency} {job.get('minSalary') or '?'}–{job.get('maxSalary') or '?'} ({period})".strip()
+                restrictions = job.get("locationRestrictions") or []
+                timezone_restrictions = job.get("timezoneRestrictions") or []
+                india_timezone_values = {"5.5", "+5.5", "utc+05:30", "utc+5:30", "+05:30", "05:30"}
+                timezone_ok = not timezone_restrictions or any(
+                    str(value).strip().casefold() in india_timezone_values
+                    for value in timezone_restrictions
+                )
+                normalized_restrictions = [str(value).strip().upper() for value in restrictions]
+                india_ok = (not restrictions or any(value in {"IN", "INDIA"} for value in normalized_restrictions)) and timezone_ok
+                raw_location = str(job.get("location") or "Remote").strip()
+                location = f"{raw_location} — India eligible" if india_ok else f"{raw_location} — eligibility restricted"
+                item = _normalize_feed_job(
+                    source_name="Himalayas", source_url=_himalayas_listing_url(job),
+                    title=job.get("title"), company=job.get("companyName"),
+                    description=job.get("description"), application_url=job.get("applicationLink"),
+                    location=location, salary=salary, employment=job.get("employmentType"),
+                    arrangement="Remote", published=_published_iso(job.get("pubDate")), provider_id=job.get("guid"),
+                )
+                if item:
+                    results.append(item)
+                    normalized.append(item)
+            return normalized
+
+        async def remoteok() -> list[dict[str, Any]]:
+            response = await _get(client, "https://remoteok.com/api")
+            data = response.json()
+            normalized = []
+            for job in (data[1:] if isinstance(data, list) else []):
+                if not isinstance(job, dict):
+                    continue
+                item = _normalize_feed_job(
+                    source_name="Remote OK", source_url=job.get("url"), title=job.get("position"),
+                    company=job.get("company"), description=job.get("description"),
+                    application_url=job.get("apply_url") or job.get("url"), location=job.get("location") or "Remote — country eligibility unconfirmed",
+                    salary=job.get("salary"), arrangement="Remote",
+                    published=_published_iso(job.get("date")), provider_id=job.get("id"),
+                )
+                if item:
+                    results.append(item)
+                    normalized.append(item)
+                if len(normalized) >= 30:
+                    break
+            return normalized
+
+        async def wwr() -> list[dict[str, Any]]:
+            response = await _get(client, "https://weworkremotely.com/categories/remote-programming-jobs.rss")
+            root = ET.fromstring(response.content)
+            normalized = []
+            for entry in root.findall(".//item")[:40]:
+                title = entry.findtext("title") or ""
+                link = entry.findtext("link") or ""
+                description = entry.findtext("description") or ""
+                # WWR title convention is generally "Company: Role".
+                company, role = (title.split(":", 1) + [""])[:2] if ":" in title else ("", title)
+                item = _normalize_feed_job(
+                    source_name="We Work Remotely", source_url=link, title=role or title,
+                    company=company, description=description, application_url=link,
+                    location="Remote; country eligibility must be checked in the listing",
+                    arrangement="Remote", published=_published_iso(entry.findtext("pubDate")),
+                )
+                if item:
+                    results.append(item)
+                    normalized.append(item)
+            return normalized
+
+        adapters = [("Himalayas", himalayas), ("Remote OK", remoteok), ("We Work Remotely", wwr)]
+        outcomes = await asyncio.gather(*(adapter() for _, adapter in adapters), return_exceptions=True)
+        for (name, _), outcome in zip(adapters, outcomes):
+            if isinstance(outcome, BaseException):
+                errors.append(f"{name} feed unavailable: {type(outcome).__name__}.")
+
+    titles = list(dict.fromkeys((profile.preferences.preferred_titles or [])[:3]))
+    skills = list(dict.fromkeys((profile.skills or [])[:12]))
+    filtered = [item for item in results if _profile_relevant(item, titles, skills)]
+    deduped: dict[str, dict[str, Any]] = {}
+    for item in filtered:
+        deduped.setdefault(item["url"], item)
+    return list(deduped.values())[:50], errors
+
+
+def extract_funded_company(result: dict[str, Any]) -> str | None:
+    """Conservative company-name extraction from funding-news headlines only."""
+    title = " ".join(str(result.get("title") or "").split())
+    patterns = (
+        r"^(.{2,70}?)\s+(?:raises?|raised|secures?|secured|closes?|closed|lands?|landed)\s+(?:a\s+)?(?:\$|₹|€|£|[0-9])",
+        r"^(.{2,70}?)\s+(?:announces?|announced)\s+(?:a\s+)?(?:series\s+[a-f]|seed|funding)",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, title, re.I)
+        if not match:
+            continue
+        company = match.group(1).strip(" -:|.,")
+        company = re.sub(r"\s+(?:raises?|raised|secures?|secured)$", "", company, flags=re.I)
+        if len(company) < 2 or len(company.split()) > 7:
+            return None
+        if re.search(r"\b(?:startup funding|funding news|venture capital|techcrunch|yourstory|crunchbase|businesswire)\b", company, re.I):
+            return None
+        return company[:100]
+    return None

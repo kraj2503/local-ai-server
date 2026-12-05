@@ -26,6 +26,8 @@ class JobListingResponse(BaseModel):
     company: str | None
     location: str | None
     source_domain: str
+    canonical_url: str | None = None
+    source_name: str | None = None
     application_url: str
     salary_text: str | None
     experience_required: str | None

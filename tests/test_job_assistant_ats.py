@@ -101,3 +101,37 @@ async def test_greenhouse_adapter_reads_company_name_metadata(monkeypatch):
     result = await fetch_public_ats_posting("https://boards.greenhouse.io/example/jobs/12345")
     assert result is not None
     assert "Company: Example Systems" in result
+
+
+@pytest.mark.anyio
+async def test_ats_rate_limit_is_reported_instead_of_falling_back_to_page_fetch(monkeypatch):
+    import httpx
+    from app.job_assistant.ats import ATSFetchError, fetch_public_ats_posting
+
+    class FakeResponse:
+        content = b"{}"
+        headers = {"Retry-After": "90"}
+
+        def raise_for_status(self):
+            request = httpx.Request("GET", "https://boards-api.greenhouse.io/v1/boards/acme/jobs/12345")
+            response = httpx.Response(429, headers=self.headers, request=request)
+            raise httpx.HTTPStatusError("rate limited", request=request, response=response)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    with pytest.raises(ATSFetchError) as captured:
+        await fetch_public_ats_posting("https://boards.greenhouse.io/acme/jobs/12345")
+    assert captured.value.category == "http_429_rate_limited"
+    assert "Retry-After: 90" in captured.value.detail

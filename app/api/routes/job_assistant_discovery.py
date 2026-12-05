@@ -50,6 +50,8 @@ def _serialize_job(job: JobListing, match: JobMatch | None) -> JobListingRespons
         company=job.company,
         location=job.location,
         source_domain=job.source_domain,
+        canonical_url=job.canonical_url,
+        source_name=job.source_name,
         application_url=job.application_url,
         salary_text=job.salary_text,
         experience_required=job.experience_required,
@@ -235,12 +237,15 @@ async def list_recruiter_contacts(
 @router.get("/hr/company-sources", response_model=list[CompanySourceResponse])
 async def list_company_sources(
     company: str | None = Query(default=None, max_length=300),
+    source_type: str | None = Query(default=None, max_length=40),
     limit: int = Query(default=50, ge=1, le=100),
     session: AsyncSession = Depends(get_db_session),
 ):
     query = select(CompanySource)
     if company:
         query = query.where(CompanySource.company_name.ilike(f"%{company.strip()}%"))
+    if source_type:
+        query = query.where(CompanySource.source_type == source_type)
     result = await session.execute(
         query.order_by(CompanySource.relevance_score.desc(), CompanySource.last_verified_at.desc()).limit(limit)
     )

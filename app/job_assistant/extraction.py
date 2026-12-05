@@ -224,8 +224,9 @@ def extract_job_fields(
         return None
     fetched_url, fetched_title, description = parsed
     ats_api_verified = any(line.startswith("ATS API verified:") for line in fetched_payload.splitlines()[:8])
+    feed_verified = any(line.startswith("Content type: Job feed") for line in fetched_payload.splitlines()[:8])
     title = str((fetched_title if ats_api_verified else search_result.get("title")) or fetched_title or "").strip()
-    if not title or not description or len(description) < 250:
+    if not title or not description or len(description) < (160 if feed_verified else 250):
         return None
     if looks_like_job_category_page(title, description):
         return None
@@ -244,7 +245,7 @@ def extract_job_fields(
     signal_count = sum(1 for signal in JOB_SIGNALS if signal in lower)
     # Search snippets often contain the word "jobs" for category pages. Require
     # multiple body-level vacancy indicators to reduce false-positive records.
-    if signal_count < 2:
+    if signal_count < 2 and not feed_verified:
         return None
 
     canonical_url = preliminary_url
@@ -263,7 +264,7 @@ def extract_job_fields(
                     company = normalize_company_name(value)
                 elif key == "title" and len(value.strip()) <= 180:
                     title = value.strip()
-    if (not company and not ats_api_verified) or len(title) > 180 or re.search(
+    if (not company and not (ats_api_verified or feed_verified)) or len(title) > 180 or re.search(
         r"\b(?:jobs? in|job openings|search results|open positions|careers at)\b",
         title, re.I,
     ):
@@ -336,12 +337,23 @@ def extract_job_fields(
         location=location,
         requisition_id=requisition_id,
     )
+    application_url = canonical_url
+    candidate_apply_url = search_result.get("application_url")
+    if isinstance(candidate_apply_url, str):
+        try:
+            validated_apply_url = canonicalize_url(candidate_apply_url)
+            if urlsplit(validated_apply_url).scheme in {"http", "https"}:
+                application_url = candidate_apply_url[:2000]
+        except ValueError:
+            pass
+    source_name = search_result.get("source_name")
+    source_type = search_result.get("source_type")
     return {
         "canonical_url": canonical_url,
-        "application_url": canonical_url,
+        "application_url": application_url,
         "identity_key": identity_key,
         "source_domain": (parsed_url.hostname or "unknown")[:255],
-        "source_name": identify_ats(canonical_url) or parsed_url.hostname,
+        "source_name": str(source_name or identify_ats(canonical_url) or parsed_url.hostname)[:255],
         "title": title[:500],
         "company": company,
         "location": location,
@@ -359,11 +371,14 @@ def extract_job_fields(
             "published_date_raw": posted_raw if isinstance(posted_raw, str) else None,
             "signals_found": signal_count,
             "ats_provider": identify_ats(canonical_url),
+            "feed_source": str(source_name or "")[:100] or None,
+            "feed_provider_id": str(search_result.get("_provider_id") or "")[:200] or None,
+            "source_attribution": str(search_result.get("_attribution") or "")[:100] or None,
             "llm_confidence": (llm_fields or {}).get("llm_confidence"),
             "llm_evidence_validated": bool((llm_fields or {}).get("llm_evidence_validated")),
         },
         "content_hash": sha256_text(description),
-        "extraction_confidence": round(min(0.99, 0.45 + min(signal_count, 6) * 0.06 + (0.12 if company else 0) + (0.08 if (llm_fields or {}).get("llm_evidence_validated") else 0)), 2),
-        "verification_status": "ats_api_verified" if ats_api_verified else "verified",
-        "source_type": identify_source_type(canonical_url),
+        "extraction_confidence": round(min(0.99, 0.45 + min(signal_count, 6) * 0.06 + (0.12 if company else 0) + (0.08 if (llm_fields or {}).get("llm_evidence_validated") else 0) + (0.08 if feed_verified else 0)), 2),
+        "verification_status": "ats_api_verified" if ats_api_verified else ("feed_verified" if feed_verified else "verified"),
+        "source_type": str(source_type or identify_source_type(canonical_url))[:40],
     }

@@ -173,3 +173,37 @@ def test_unlabelled_disclaimer_text_is_not_used_as_location():
     )
     assert fields is not None
     assert fields["location"] is None
+
+
+def test_structured_job_feed_is_accepted_with_attribution_and_original_apply_url():
+    listing_url = "https://himalayas.app/companies/example-labs/jobs/ai-engineer"
+    application_url = "https://jobs.example-labs.com/apply/123"
+    description = (
+        "Source URL: " + listing_url + "\n"
+        "Content type: Job feed\n"
+        "Title: AI Engineer\n\n"
+        "Source attribution: Original job-board listing\n"
+        "Company: Example Labs\n"
+        "Location: Remote — India eligible\n"
+        "Salary: INR 3000000–4500000 (annual)\n"
+        "Work arrangement: Remote\n"
+        "Job Description\n\n"
+        + ("Build production AI systems using Python and FastAPI. " * 8)
+    )
+    fields = extract_job_fields(
+        search_result={
+            "title": "AI Engineer", "url": listing_url,
+            "application_url": application_url,
+            "source_name": "Himalayas", "source_type": "remote_job_board",
+            "_provider_id": "example-guid", "_attribution": "Himalayas",
+        },
+        fetched_payload=description,
+    )
+    assert fields is not None
+    assert fields["company"] == "Example Labs"
+    assert fields["canonical_url"] == listing_url
+    assert fields["application_url"] == application_url
+    assert fields["source_name"] == "Himalayas"
+    assert fields["source_type"] == "remote_job_board"
+    assert fields["verification_status"] == "feed_verified"
+    assert fields["extraction_evidence"]["source_attribution"] == "Himalayas"

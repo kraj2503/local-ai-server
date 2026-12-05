@@ -4,7 +4,8 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -15,12 +16,14 @@ from app.core.config import Settings, get_settings
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobListing, JobMatch
 from app.db.models.job_research import CompanySource, RecruiterContact
-from app.job_assistant.ats import fetch_public_ats_posting, looks_like_search_or_category_url
+from app.job_assistant.ats import ATSFetchError, fetch_public_ats_posting, looks_like_search_or_category_url
 from app.job_assistant.extraction import extract_job_fields, normalize_company_name
 from app.job_assistant.llm_extraction import extract_with_local_ollama_detailed
 from app.job_assistant.matching import calculate_job_match
 from app.job_assistant.normalization import canonicalize_url
 from app.job_assistant.query_planner import build_job_search_queries
+from app.job_assistant.sources import extract_funded_company, fetch_public_job_feeds
+from app.job_assistant.source_health import cooldown_remaining, mark_source_failure, mark_source_success
 from app.providers.ollama import OllamaProvider
 from app.schemas.career_profile import CareerProfileData
 
@@ -56,6 +59,10 @@ class JobDiscoveryService:
         self.search_tool = search_tool
         self.fetch_tool = fetch_tool
         self.llm_provider = llm_provider
+        # Run-scoped source health: a failing host is skipped for the rest of this run.
+        self._failed_domains: set[str] = set()
+        self._domain_locks: dict[str, asyncio.Lock] = {}
+        self._attempted_urls: set[str] = set()
 
     def _build_queries(self, profile: CareerProfileData) -> list[str]:
         return build_job_search_queries(profile)
@@ -74,11 +81,12 @@ class JobDiscoveryService:
             self.llm_provider = OllamaProvider(settings=self.settings)
         return self.llm_provider
 
-    async def _search(self, query: str) -> list[dict[str, Any]]:
+    async def _search(self, query: str, *, categories: str = "general", time_range: str | None = None) -> list[dict[str, Any]]:
         search_tool, _ = self._get_tools()
         response = await search_tool.ainvoke({
             "query": query,
-            "categories": "general",
+            "categories": categories,
+            "time_range": time_range,
             "max_results": min(10, self.settings.job_discovery_results_per_query),
         })
         try:
@@ -88,13 +96,13 @@ class JobDiscoveryService:
         results = payload.get("results", []) if isinstance(payload, dict) else []
         return [item for item in results if isinstance(item, dict)]
 
-    async def _search_many(self, queries: list[str]) -> tuple[list[dict[str, Any]], list[str], int]:
+    async def _search_many(self, queries: list[str], *, categories: str = "general") -> tuple[list[dict[str, Any]], list[str], int]:
         semaphore = asyncio.Semaphore(self.settings.job_discovery_search_concurrency)
 
         async def one(query: str):
             async with semaphore:
                 try:
-                    return query, await self._search(query), None
+                    return query, await self._search(query, categories=categories), None
                 except Exception as exc:
                     return query, [], f"Search failed for query '{query}': {type(exc).__name__}."
 
@@ -122,36 +130,160 @@ class JobDiscoveryService:
     async def _fetch_candidate(
         self, item: dict[str, Any], semaphore: asyncio.Semaphore,
     ) -> tuple[dict[str, Any], str | None, str | None]:
+        # Structured feeds already contain a source-backed vacancy record. Preserve
+        # the provider's application URL and attribution; do not refetch the page.
+        prefetched = item.get("_prefetched_payload")
+        if isinstance(prefetched, str) and prefetched:
+            return item, prefetched, None
+
         _, fetch_tool = self._get_tools()
         url = item.get("url")
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             return item, None, "invalid_url"
-        async with semaphore:
-            try:
-                payload = await asyncio.wait_for(fetch_public_ats_posting(url), timeout=15)
-                if payload is None:
-                    payload = await asyncio.wait_for(fetch_tool.ainvoke({"url": url}), timeout=25)
-            except asyncio.TimeoutError:
-                return item, None, "timeout"
-            except Exception as exc:
-                logger.info("Job source fetch failed for %s: %s", url, type(exc).__name__)
-                return item, None, f"network_error:{type(exc).__name__}"
+        try:
+            host = (urlsplit(url).hostname or "").casefold()
+        except ValueError:
+            return item, None, "invalid_url"
+        if not host:
+            return item, None, "invalid_url"
+        try:
+            normalized_url = canonicalize_url(url)
+        except ValueError:
+            return item, None, "invalid_url"
+        if normalized_url in self._attempted_urls:
+            return item, None, "duplicate_url_skipped"
+        self._attempted_urls.add(normalized_url)
+
+        # A failure earlier in this run is more specific than a persisted cooldown.
+        # Keep the two states distinct for diagnostics while skipping both safely.
+        if host in self._failed_domains:
+            return item, None, "domain_skipped_after_previous_failure"
+        if cooldown_remaining(host) > 0:
+            return item, None, "domain_in_cooldown"
+        lock = self._domain_locks.setdefault(host, asyncio.Lock())
+        async with lock:
+            if host in self._failed_domains or cooldown_remaining(host) > 0:
+                return item, None, "domain_skipped_after_previous_failure"
+            async with semaphore:
+                try:
+                    payload = await asyncio.wait_for(fetch_public_ats_posting(url), timeout=15)
+                    if payload is None:
+                        payload = await asyncio.wait_for(fetch_tool.ainvoke({"url": url}), timeout=25)
+                except ATSFetchError as exc:
+                    self._failed_domains.add(host)
+                    mark_source_failure(host, exc.category, detail=exc.detail)
+                    return item, None, exc.category
+                except asyncio.TimeoutError:
+                    self._failed_domains.add(host)
+                    mark_source_failure(host, "connection_timeout")
+                    return item, None, "connection_timeout"
+                except Exception as exc:
+                    logger.info("Job source fetch failed for %s: %s", url, type(exc).__name__)
+                    self._failed_domains.add(host)
+                    mark_source_failure(host, "network_error")
+                    return item, None, f"network_error:{type(exc).__name__}"
+
         if not isinstance(payload, str):
             return item, None, "invalid_fetch_response"
         if payload.startswith("Web fetch failed:"):
             detail = payload.partition(":")[2].strip()
-            if detail.startswith("HTTP 403"):
+            folded = detail.casefold()
+            if "http 404" in folded:
+                return item, payload, "http_404_not_found"  # URL-specific; do not cool down the host.
+            if "http 403" in folded:
+                self._failed_domains.add(host)
+                mark_source_failure(host, "http_403_access_restricted", detail=detail)
                 return item, payload, "http_403_access_restricted"
-            if detail.startswith("HTTP 404"):
-                return item, payload, "http_404_not_found"
-            if detail.startswith("HTTP 429"):
+            if "http 429" in folded:
+                self._failed_domains.add(host)
+                mark_source_failure(host, "http_429_rate_limited", detail=detail)
                 return item, payload, "http_429_rate_limited"
-            if "timed out" in detail.casefold():
-                return item, payload, "timeout"
-            if "unsupported content type" in detail.casefold():
+            if "http 5" in folded:
+                self._failed_domains.add(host)
+                mark_source_failure(host, "http_5xx_server_error", detail=detail)
+                return item, payload, "http_5xx_server_error"
+            if "tls_certificate_error" in folded or "certificate" in folded or "ssl" in folded:
+                self._failed_domains.add(host)
+                mark_source_failure(host, "tls_certificate_error", detail=detail)
+                return item, payload, "tls_certificate_error"
+            if "dns_error" in folded or "gaierror" in folded:
+                self._failed_domains.add(host)
+                mark_source_failure(host, "dns_error", detail=detail)
+                return item, payload, "dns_error"
+            if "timeout" in folded or "timed out" in folded:
+                self._failed_domains.add(host)
+                mark_source_failure(host, "connection_timeout", detail=detail)
+                return item, payload, "connection_timeout"
+            if "unsupported content type" in folded:
                 return item, payload, "unsupported_content_type"
+            if "connection_error" in folded or "network_error" in folded:
+                self._failed_domains.add(host)
+                mark_source_failure(host, "network_error", detail=detail)
+                return item, payload, "network_error"
             return item, payload, f"fetch_error:{detail[:120]}"
+        mark_source_success(host)
         return item, payload, None
+
+    async def _record_funding_leads(
+        self, results: list[dict[str, Any]], *, limit: int = 3,
+    ) -> list[str]:
+        """Retain public funding-announcement evidence and return company names to research."""
+        companies: list[str] = []
+        if limit <= 0:
+            return companies
+        now = datetime.now(timezone.utc)
+        for item in results:
+            company = extract_funded_company(item)
+            raw_url = item.get("url")
+            if not company or not isinstance(raw_url, str):
+                continue
+            try:
+                source_url = canonicalize_url(raw_url)
+            except ValueError:
+                continue
+            # If the search provider supplies a date, reject funding articles older
+            # than 90 days. Undated news remains a lead, never a verified vacancy.
+            published = item.get("published_date")
+            recency_status = "date_unverified"
+            if isinstance(published, str) and published.strip():
+                try:
+                    stamp = datetime.fromisoformat(published.replace("Z", "+00:00"))
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=timezone.utc)
+                    if stamp < now - timedelta(days=90):
+                        continue
+                    recency_status = "within_90_days"
+                except ValueError:
+                    pass
+            existing_result = await self.session.execute(
+                select(CompanySource).where(CompanySource.source_url == source_url)
+            )
+            source = existing_result.scalar_one_or_none()
+            evidence = {
+                "headline": str(item.get("title") or "")[:500],
+                "snippet": str(item.get("snippet") or "")[:1500],
+                "published_date": published if isinstance(published, str) else None,
+                "recency_status": recency_status,
+                "research_status": "funding_lead_not_vacancy",
+            }
+            if source is None:
+                self.session.add(CompanySource(
+                    company_name=company, source_url=source_url,
+                    source_type="funding_announcement", evidence=evidence,
+                    relevance_score=0,
+                ))
+            else:
+                source.company_name = company
+                source.source_type = "funding_announcement"
+                source.evidence = evidence
+                source.last_verified_at = now
+            if company.casefold() not in {value.casefold() for value in companies}:
+                companies.append(company)
+            if len(companies) >= limit:
+                break
+        if companies:
+            await self.session.commit()
+        return companies
 
     async def _extract_candidate(
         self, item: dict[str, Any], payload: str, *, allow_llm: bool,
@@ -456,6 +588,9 @@ class JobDiscoveryService:
         if not 1 <= max_candidates <= 100:
             raise ValueError("max_candidates must be between 1 and 100.")
 
+        self._failed_domains.clear()
+        self._domain_locks.clear()
+        self._attempted_urls.clear()
         run = JobDiscoveryRun(trigger=trigger, status="running", queries=[])
         self.session.add(run)
         await self.session.commit()
@@ -476,15 +611,57 @@ class JobDiscoveryService:
             if not (profile.preferences.preferred_titles or profile.professional_headline or profile.skills):
                 raise CareerProfileRequiredError("Add preferred job titles, a professional headline or skills before searching.")
 
-            queries = self._build_queries(profile)
+            queries = self._build_queries(profile)[:self.settings.job_discovery_max_search_queries]
             run.queries = queries
             await self.session.commit()
             if not queries:
                 raise CareerProfileRequiredError("Add at least one preferred role or professional skill before searching.")
 
-            candidates, search_errors, searched_count = await self._search_many(queries)
+            # Funding headlines are researched separately from vacancy results. A
+            # funding article never enters job_listings; it only creates a company lead.
+            funding_query_candidates = [
+                query for query in queries
+                if any(term in query.casefold() for term in ("raised funding", "startup funding", "venture funding"))
+            ]
+            funding_queries = funding_query_candidates if self.settings.job_discovery_funding_research_enabled else []
+            vacancy_queries = [query for query in queries if query not in funding_query_candidates]
+            candidates, search_errors, searched_count = await self._search_many(vacancy_queries)
             errors.extend(search_errors)
-            candidates = candidates[:max_candidates]
+            funding_results, funding_errors, funding_searched = await self._search_many(funding_queries, categories="news")
+            errors.extend(funding_errors)
+            searched_count += funding_searched
+
+            funded_companies = await self._record_funding_leads(funding_results, limit=self.settings.job_discovery_funding_company_limit)
+            lead_role = (profile.preferences.preferred_titles or [profile.professional_headline or "software engineer"])[0]
+            followup_queries = [
+                f'"{company}" (careers OR jobs OR hiring) ("{lead_role}" OR engineer)'
+                for company in funded_companies[:self.settings.job_discovery_funding_company_limit]
+            ]
+            followup_queries = followup_queries[:max(0, self.settings.job_discovery_max_search_queries - len(queries))]
+            funded_job_results: list[dict[str, Any]] = []
+            if followup_queries:
+                run.queries = queries + followup_queries
+                await self.session.commit()
+                funded_job_results, funded_errors, funded_searched = await self._search_many(followup_queries)
+                errors.extend(funded_errors)
+                searched_count += funded_searched
+
+            feed_candidates, feed_errors = await fetch_public_job_feeds(profile, enabled=self.settings.job_discovery_public_feeds_enabled)
+            errors.extend(feed_errors)
+            # Prioritize funded-company follow-ups and profile-filtered structured feeds,
+            # then fill the remaining candidate budget from general web discovery.
+            ordered_candidates = funded_job_results + feed_candidates + candidates
+            unique_candidates: dict[str, dict[str, Any]] = {}
+            for item in ordered_candidates:
+                raw_url = item.get("url")
+                if not isinstance(raw_url, str):
+                    continue
+                try:
+                    canonical_url = canonicalize_url(raw_url)
+                except ValueError:
+                    continue
+                unique_candidates.setdefault(canonical_url, item)
+            candidates = list(unique_candidates.values())[:max_candidates]
             candidate_count = len(candidates)
 
             fetch_semaphore = asyncio.Semaphore(self.settings.job_discovery_fetch_concurrency)
@@ -500,8 +677,9 @@ class JobDiscoveryService:
                     continue
                 item, payload, fetch_error = result
                 if fetch_error:
-                    fetch_failed_count += 1
-                    errors.append(f"{fetch_error}: {str(item.get('url') or '')[:250]}")
+                    if fetch_error not in {"domain_skipped_after_previous_failure", "domain_in_cooldown", "duplicate_url_skipped"}:
+                        fetch_failed_count += 1
+                        errors.append(f"{fetch_error}: {str(item.get('url') or '')[:250]}")
                 if payload and not payload.startswith("Web fetch failed:"):
                     fetched_count += 1
                     successful_pages.append((item, payload))

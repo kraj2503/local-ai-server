@@ -198,6 +198,15 @@ def test_handles_http_error():
     assert "HTTP 404" in result
 
 
+def test_handles_rate_limit_and_preserves_retry_after():
+    async def handler(request):
+        raise web.HTTPTooManyRequests(headers={"Retry-After": "120"})
+
+    result = run_tool(handler, "/rate-limited")
+    assert "HTTP 429" in result
+    assert "Retry-After: 120" in result
+
+
 def test_redirect_to_localhost_is_blocked():
     requested_paths = []
 

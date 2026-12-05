@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     job_discovery_cron: str = "0 7,11,15,19 * * *"
     job_discovery_timezone: str = "Asia/Kolkata"
     job_discovery_results_per_query: int = Field(default=10, ge=1, le=10)
+    job_discovery_max_search_queries: int = Field(default=20, ge=10, le=20)
+    job_discovery_funding_research_enabled: bool = True
+    job_discovery_funding_company_limit: int = Field(default=3, ge=0, le=5)
+    job_discovery_public_feeds_enabled: bool = True
     # Maximum unique job pages to fetch per run (separate from HR research pages).
     job_discovery_max_jobs: int = Field(default=100, ge=1, le=100)
     job_discovery_search_concurrency: int = Field(default=4, ge=1, le=8)

@@ -1,7 +1,16 @@
 from __future__ import annotations
 
 import re
+import socket
+import ssl
 from urllib.parse import parse_qsl, urlsplit
+
+class ATSFetchError(RuntimeError):
+    def __init__(self, category: str, detail: str = ""):
+        super().__init__(detail or category)
+        self.category = category
+        self.detail = detail
+
 
 ATS_HOSTS = {
     "boards.greenhouse.io": "greenhouse",
@@ -121,8 +130,35 @@ async def fetch_public_ats_posting(url: str) -> str | None:
             endpoint = f"https://api.ashbyhq.com/posting-api/job-board/{board}"
 
         async with httpx.AsyncClient(timeout=12.0, trust_env=False, follow_redirects=False) as client:
-            response = await client.get(endpoint, headers={"Accept": "application/json", "User-Agent": "HomeAIResearch/1.0"})
-            response.raise_for_status()
+            try:
+                response = await client.get(endpoint, headers={"Accept": "application/json", "User-Agent": "HomeAIResearch/1.0"})
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if status == 404:
+                    return None
+                if status == 403:
+                    raise ATSFetchError("http_403_access_restricted", f"HTTP {status}") from exc
+                if status == 429:
+                    retry_after = exc.response.headers.get("Retry-After", "")
+                    detail = f"HTTP {status}. Retry-After: {retry_after}." if retry_after else f"HTTP {status}"
+                    raise ATSFetchError("http_429_rate_limited", detail) from exc
+                if status >= 500:
+                    raise ATSFetchError("http_5xx_server_error", f"HTTP {status}") from exc
+                return None
+            except httpx.TimeoutException as exc:
+                raise ATSFetchError("connection_timeout", type(exc).__name__) from exc
+            except httpx.ConnectError as exc:
+                cause = exc.__cause__
+                if isinstance(cause, ssl.SSLError):
+                    category = "tls_certificate_error"
+                elif isinstance(cause, socket.gaierror):
+                    category = "dns_error"
+                else:
+                    category = "network_error"
+                raise ATSFetchError(category, type(exc).__name__) from exc
+            except httpx.RequestError as exc:
+                raise ATSFetchError("network_error", type(exc).__name__) from exc
             if len(response.content) > 2 * 1024 * 1024:
                 return None
             data = response.json()
@@ -184,5 +220,7 @@ async def fetch_public_ats_posting(url: str) -> str | None:
         if len(description.strip()) < 150:
             return None
         return f"Source URL: {url}\nContent type: ATS JSON\nTitle: {title}\n\n{body}"
+    except ATSFetchError:
+        raise
     except Exception:
         return None

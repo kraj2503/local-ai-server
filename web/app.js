@@ -898,7 +898,7 @@ function renderJobOpenings(items) {
 
     const meta = document.createElement("div");
     meta.className = "job-opening-meta";
-    [job.source_domain, job.source_type, `${Math.round((job.extraction_confidence || 0) * 100)}% extraction confidence`, job.employment_type, job.work_arrangement, job.experience_required, job.salary_text]
+    [job.source_name || job.source_domain, job.source_type, job.verification_status, `${Math.round((job.extraction_confidence || 0) * 100)}% extraction confidence`, job.employment_type, job.work_arrangement, job.experience_required, job.salary_text]
       .filter(Boolean)
       .forEach((value) => {
         const chip = document.createElement("span");
@@ -927,14 +927,24 @@ function renderJobOpenings(items) {
 
     const actions = document.createElement("div");
     actions.className = "job-opening-actions-row";
-    const sourceUrl = safeExternalUrl(job.application_url);
-    if (sourceUrl) {
+    const listingUrl = safeExternalUrl(job.canonical_url);
+    const applicationUrl = safeExternalUrl(job.application_url);
+    if (listingUrl) {
       const link = document.createElement("a");
       link.className = "secondary-button compact-button";
-      link.href = sourceUrl;
+      link.href = listingUrl;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = "Open original listing ↗";
+      link.textContent = job.source_name ? `Source: ${job.source_name} ↗` : "Open original listing ↗";
+      actions.append(link);
+    }
+    if (applicationUrl && applicationUrl !== listingUrl) {
+      const link = document.createElement("a");
+      link.className = "secondary-button compact-button";
+      link.href = applicationUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Open application page ↗";
       actions.append(link);
     }
     const details = document.createElement("details");
@@ -1017,6 +1027,49 @@ async function loadJobDiscoveryRuns() {
   }
 }
 
+async function loadJobFundingLeads() {
+  const container = $("jobFundingLeads");
+  if (!container) return;
+  try {
+    const leads = await api("/jobs/hr/company-sources?source_type=funding_announcement&limit=30");
+    container.replaceChildren();
+    if (!leads.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No recent funding leads found yet. These are researched separately from verified vacancies.";
+      container.append(empty);
+      return;
+    }
+    for (const lead of leads) {
+      const row = document.createElement("article");
+      row.className = "job-opening-card";
+      const heading = document.createElement("h3");
+      heading.textContent = lead.company_name || "Unidentified company";
+      const headline = document.createElement("p");
+      headline.className = "muted small";
+      headline.textContent = `${lead.evidence?.headline || "Public funding announcement"} · ${lead.evidence?.recency_status === "within_90_days" ? "dated within 90 days" : "publication date unverified"}`;
+      row.append(heading, headline);
+      if (lead.evidence?.snippet) {
+        const snippet = document.createElement("p");
+        snippet.textContent = lead.evidence.snippet;
+        row.append(snippet);
+      }
+      const source = safeExternalUrl(lead.source_url);
+      if (source) {
+        const link = document.createElement("a");
+        link.href = source;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "View funding announcement ↗";
+        row.append(link);
+      }
+      container.append(row);
+    }
+  } catch (error) {
+    container.textContent = `Could not load funding research: ${error.message}`;
+  }
+}
+
 async function loadJobRecruiterContacts() {
   const container = $("jobRecruiterContacts");
   if (!container) return;
@@ -1073,6 +1126,7 @@ async function loadJobOpeningsPage() {
     loadJobDiscoveryStatus(),
     loadJobDiscoveryRuns(),
     loadJobRecruiterContacts(),
+    loadJobFundingLeads(),
   ]);
 }
 

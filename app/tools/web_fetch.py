@@ -1,6 +1,7 @@
 import asyncio
 import ipaddress
 import socket
+import ssl
 from io import BytesIO
 from urllib.parse import urljoin, urlsplit
 
@@ -277,13 +278,30 @@ def build_web_fetch_tool(
             )
 
         except asyncio.TimeoutError:
-            return "Web fetch failed: Request timed out."
+            return "Web fetch failed: CONNECTION_TIMEOUT."
+
+        except (aiohttp.ClientConnectorCertificateError, aiohttp.ClientConnectorSSLError, ssl.SSLError) as exc:
+            return f"Web fetch failed: TLS_CERTIFICATE_ERROR ({type(exc).__name__})."
+
+        except socket.gaierror as exc:
+            return f"Web fetch failed: DNS_ERROR ({type(exc).__name__})."
+
+        except aiohttp.ServerTimeoutError:
+            return "Web fetch failed: CONNECTION_TIMEOUT."
 
         except aiohttp.ClientResponseError as exc:
-            return f"Web fetch failed: HTTP {exc.status}."
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            suffix = f" Retry-After: {retry_after}." if retry_after else ""
+            return f"Web fetch failed: HTTP {exc.status}.{suffix}"
+
+        except aiohttp.ClientConnectorError as exc:
+            os_error = getattr(exc, "os_error", None)
+            if isinstance(os_error, socket.gaierror):
+                return f"Web fetch failed: DNS_ERROR ({type(os_error).__name__})."
+            return f"Web fetch failed: CONNECTION_ERROR ({type(exc).__name__})."
 
         except aiohttp.ClientError as exc:
-            return f"Web fetch failed: {type(exc).__name__}."
+            return f"Web fetch failed: NETWORK_ERROR ({type(exc).__name__})."
 
         except (ValueError, OSError) as exc:
             return f"Web fetch failed: {exc}"
