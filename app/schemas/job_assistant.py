@@ -6,7 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class JobDiscoveryRequest(BaseModel):
-    max_jobs: int = Field(default=12, ge=1, le=30)
+    max_candidates: int = Field(default=100, ge=1, le=100)
+    # Backward compatibility with the original PWA/API request contract.
+    max_jobs: int | None = Field(default=None, ge=1, le=30)
 
 
 class JobMatchSummary(BaseModel):
@@ -33,6 +35,9 @@ class JobListingResponse(BaseModel):
     discovered_at: datetime
     last_seen_at: datetime
     description: str
+    extraction_confidence: float = 0.5
+    verification_status: str = "verified"
+    source_type: str = "career_site"
     required_skills: list[str] = Field(default_factory=list)
     match: JobMatchSummary = Field(default_factory=JobMatchSummary)
 
@@ -57,6 +62,10 @@ class JobDiscoveryRunResponse(BaseModel):
     updated_count: int
     duplicate_count: int
     rejected_count: int
+    candidate_count: int = 0
+    fetch_failed_count: int = 0
+    llm_processed_count: int = 0
+    hr_researched_count: int = 0
     errors: list[str]
     started_at: datetime
     finished_at: datetime | None
@@ -75,3 +84,30 @@ class JobDiscoveryStatusResponse(BaseModel):
 class JobDiscoveryError(BaseModel):
     message: str
     code: Literal["profile_incomplete", "search_unavailable", "internal_error"]
+
+
+class RecruiterContactResponse(BaseModel):
+    id: UUID
+    company_name: str
+    full_name: str | None = None
+    job_title: str | None = None
+    email: str | None = None
+    profile_url: str | None = None
+    source_url: str
+    evidence_text: str
+    confidence: int
+    last_verified_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CompanySourceResponse(BaseModel):
+    id: UUID
+    company_name: str
+    source_url: str
+    source_type: str
+    evidence: dict[str, Any]
+    relevance_score: int
+    last_verified_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

@@ -67,8 +67,18 @@ class Settings(BaseSettings):
     job_discovery_schedule_enabled: bool = True
     job_discovery_cron: str = "0 7,11,15,19 * * *"
     job_discovery_timezone: str = "Asia/Kolkata"
-    job_discovery_results_per_query: int = Field(default=8, ge=1, le=10)
-    job_discovery_max_jobs: int = Field(default=12, ge=1, le=30)
+    job_discovery_results_per_query: int = Field(default=10, ge=1, le=10)
+    # Maximum unique job pages to fetch per run (separate from HR research pages).
+    job_discovery_max_jobs: int = Field(default=100, ge=1, le=100)
+    job_discovery_search_concurrency: int = Field(default=4, ge=1, le=8)
+    job_discovery_fetch_concurrency: int = Field(default=5, ge=1, le=8)
+    job_discovery_llm_enabled: bool = True
+    job_discovery_llm_model: str = "qwen3.5:4b"
+    job_discovery_llm_max_pages: int = Field(default=10, ge=0, le=40)
+    job_discovery_llm_timeout_seconds: int = Field(default=30, ge=10, le=180)
+    job_discovery_hr_research_enabled: bool = True
+    job_discovery_hr_company_limit: int = Field(default=5, ge=0, le=15)
+    job_discovery_hr_pages_per_company: int = Field(default=2, ge=0, le=3)
 
 
 @lru_cache

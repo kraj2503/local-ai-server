@@ -110,14 +110,10 @@ async def logout(
 async def pwa_config():
     settings = get_settings()
 
-    if not settings.web_push_enabled or not settings.vapid_public_key:
-        raise HTTPException(
-            status_code=503,
-            detail="Web Push is not configured.",
-        )
-
+    enabled = bool(settings.web_push_enabled and settings.vapid_public_key)
     return {
-        "vapid_public_key": settings.vapid_public_key,
+        "web_push_enabled": enabled,
+        "vapid_public_key": settings.vapid_public_key if enabled else None,
     }
 
 
@@ -212,11 +208,6 @@ async def unregister_subscription(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
-    "/chat",
-    response_model=ChatResponse,
-    dependencies=[Depends(require_pwa_session)],
-)
 @router.post(
     "/chat",
     response_model=ChatResponse,

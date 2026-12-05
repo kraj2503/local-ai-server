@@ -64,11 +64,24 @@ def test_extraction_rejects_fetch_errors_and_non_job_pages():
     assert fields is None
 
 
-def test_company_and_skill_extraction_are_literal_only():
+def test_company_extraction_uses_only_explicit_labels_or_clear_title_suffixes():
     assert extract_company("Role at Example Corp", "Some description") == "Example Corp"
-    assert set(extract_required_skills("We use Python, SQL and Docker.")) == {
-        "Python", "SQL", "Docker"
-    }
+    assert extract_company("Software Engineer, Build Performance @ Render - Jobs", "") == "Render"
+    assert extract_company(
+        "Software Engineer",
+        "Employer: Example Labs\nWe offer competitive benefits.",
+    ) == "Example Labs"
+    assert extract_company(
+        "Software Engineer",
+        "We offer employer-paid medical coverage and dental benefits.",
+    ) is None
+
+
+def test_required_skills_must_be_supported_by_an_explicit_requirements_section():
+    assert extract_required_skills("We use Python, SQL and Docker.") == []
+    assert set(extract_required_skills(
+        "Requirements include Python, SQL and Docker. Responsibilities include building APIs."
+    )) == {"Python", "SQL", "Docker"}
 
 
 def test_extraction_rejects_explicitly_expired_vacancies():
@@ -86,3 +99,77 @@ def test_extraction_rejects_explicitly_expired_vacancies():
         ),
     )
     assert fields is None
+
+
+def test_extraction_rejects_generic_job_search_landing_pages_even_when_they_contain_job_copy():
+    payload = (
+        "Source URL: https://simplyhired.co.in/search?l=pune&q=ai+engineer\n"
+        "Content type: HTML\nTitle: AI Engineer Jobs in Pune\n\n"
+        + SAMPLE_TEXT * 4
+    )
+    assert extract_job_fields(
+        search_result={"title": "AI Engineer Jobs in Pune", "url": "https://simplyhired.co.in/search"},
+        fetched_payload=payload,
+    ) is None
+
+
+def test_extraction_requires_an_identifiable_employer():
+    payload = (
+        "Source URL: https://jobs.example.com/role/1\nContent type: HTML\nTitle: AI Engineer\n\n"
+        + SAMPLE_TEXT.replace("Company: Example Labs\n", "")
+    )
+    assert extract_job_fields(
+        search_result={"title": "AI Engineer", "url": "https://jobs.example.com/role/1"},
+        fetched_payload=payload,
+    ) is None
+
+
+def test_ats_api_verified_vacancy_can_be_saved_without_guessing_employer_name():
+    payload = (
+        "Source URL: https://boards.greenhouse.io/example/jobs/12345\n"
+        "Content type: ATS JSON\nTitle: AI Engineer\n\n"
+        "ATS API verified: greenhouse\nLocation: Pune, India\nJob Description\n"
+        "Responsibilities: Build production AI systems. "
+        "Requirements: Python, FastAPI, PostgreSQL. " * 8
+    )
+    fields = extract_job_fields(
+        search_result={"title": "Example jobs", "url": "https://boards.greenhouse.io/example/jobs/12345"},
+        fetched_payload=payload,
+    )
+    assert fields is not None
+    assert fields["title"] == "AI Engineer"
+    assert fields["company"] is None
+    assert fields["verification_status"] == "ats_api_verified"
+    assert fields["source_type"] == "ats_greenhouse"
+
+
+
+def test_extraction_rejects_job_aggregator_category_title_even_if_page_contains_job_copy():
+    payload = (
+        "Source URL: https://simplyhired.co.in/jobs/pune-ai-engineer\n"
+        "Content type: HTML\nTitle: Pune, Maharashtra AI Engineer Jobs - 2,733 Open Jobs Today\n\n"
+        + SAMPLE_TEXT * 4
+    )
+    assert extract_job_fields(
+        search_result={
+            "title": "Pune, Maharashtra AI Engineer Jobs - 2,733 Open Jobs Today",
+            "url": "https://simplyhired.co.in/jobs/pune-ai-engineer",
+        },
+        fetched_payload=payload,
+    ) is None
+
+
+def test_unlabelled_disclaimer_text_is_not_used_as_location():
+    payload = (
+        "Source URL: https://jobs.example.com/role/2\n"
+        "Content type: HTML\nTitle: AI Engineer\n\n"
+        "Responsibilities: Build reliable AI systems. " * 10
+        + "Requirements: Python and FastAPI.\n"
+        + "Please review our Job Applicant · Remote-US-WA"
+    )
+    fields = extract_job_fields(
+        search_result={"title": "AI Engineer at Example Labs", "url": "https://jobs.example.com/role/2"},
+        fetched_payload=payload,
+    )
+    assert fields is not None
+    assert fields["location"] is None

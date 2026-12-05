@@ -61,7 +61,7 @@ async def ensure_default_discovery_schedule(
             if existing.timezone != settings.job_discovery_timezone:
                 existing.timezone = settings.job_discovery_timezone
                 changed = True
-            expected_payload = {"max_jobs": settings.job_discovery_max_jobs}
+            expected_payload = {"max_candidates": settings.job_discovery_max_jobs}
             if existing.payload != expected_payload:
                 existing.payload = expected_payload
                 changed = True
@@ -79,7 +79,7 @@ async def ensure_default_discovery_schedule(
                 name=DEFAULT_JOB_NAME,
                 description="Search public job vacancies and match them against the saved career profile.",
                 task_type=DEFAULT_TASK_TYPE,
-                payload={"max_jobs": settings.job_discovery_max_jobs},
+                payload={"max_candidates": settings.job_discovery_max_jobs},
                 schedule_type="cron",
                 cron_expression=settings.job_discovery_cron,
                 timezone=settings.job_discovery_timezone,

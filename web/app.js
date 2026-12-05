@@ -898,7 +898,7 @@ function renderJobOpenings(items) {
 
     const meta = document.createElement("div");
     meta.className = "job-opening-meta";
-    [job.source_domain, job.employment_type, job.work_arrangement, job.experience_required, job.salary_text]
+    [job.source_domain, job.source_type, `${Math.round((job.extraction_confidence || 0) * 100)}% extraction confidence`, job.employment_type, job.work_arrangement, job.experience_required, job.salary_text]
       .filter(Boolean)
       .forEach((value) => {
         const chip = document.createElement("span");
@@ -999,7 +999,7 @@ async function loadJobDiscoveryRuns() {
       summary.append(heading, time);
       const counts = document.createElement("span");
       counts.className = "muted small";
-      counts.textContent = `${run.inserted_count} new · ${run.updated_count} updated · ${run.duplicate_count} duplicates · ${run.rejected_count} filtered`;
+      counts.textContent = `${run.candidate_count ?? 0} candidates · ${run.fetched_count} fetched · ${run.inserted_count} new · ${run.updated_count} updated · ${run.duplicate_count} duplicates · ${run.rejected_count} filtered · ${run.fetch_failed_count ?? 0} fetch failures · ${run.llm_processed_count ?? 0} Ollama extractions · ${run.hr_researched_count ?? 0} companies researched`;
       row.append(summary, counts);
       if (run.errors?.length) {
         const errors = document.createElement("details");
@@ -1017,6 +1017,53 @@ async function loadJobDiscoveryRuns() {
   }
 }
 
+async function loadJobRecruiterContacts() {
+  const container = $("jobRecruiterContacts");
+  if (!container) return;
+  try {
+    const contacts = await api("/jobs/hr/contacts?min_confidence=60&limit=50");
+    container.replaceChildren();
+    if (!contacts.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No publicly verified recruiting contacts found yet. Research is limited to strong and possible job matches.";
+      container.append(empty);
+      return;
+    }
+    for (const contact of contacts) {
+      const row = document.createElement("article");
+      row.className = "job-opening-card";
+      const heading = document.createElement("h3");
+      heading.textContent = contact.full_name || contact.company_name;
+      const role = document.createElement("p");
+      role.className = "muted small";
+      role.textContent = [contact.company_name, contact.job_title, `${contact.confidence}% evidence confidence`].filter(Boolean).join(" · ");
+      row.append(heading, role);
+      if (contact.email) {
+        const email = document.createElement("p");
+        email.textContent = contact.email;
+        row.append(email);
+      }
+      const evidence = document.createElement("p");
+      evidence.className = "muted small";
+      evidence.textContent = contact.evidence_text || "Public source evidence recorded.";
+      row.append(evidence);
+      const source = safeExternalUrl(contact.source_url);
+      if (source) {
+        const link = document.createElement("a");
+        link.href = source;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "View evidence source ↗";
+        row.append(link);
+      }
+      container.append(row);
+    }
+  } catch (error) {
+    container.textContent = `Could not load recruiter research: ${error.message}`;
+  }
+}
+
 async function loadJobOpeningsPage() {
   $("jobOpeningsList").textContent = "Loading saved job openings…";
   await Promise.all([
@@ -1025,6 +1072,7 @@ async function loadJobOpeningsPage() {
     }),
     loadJobDiscoveryStatus(),
     loadJobDiscoveryRuns(),
+    loadJobRecruiterContacts(),
   ]);
 }
 
@@ -1057,9 +1105,9 @@ $("runJobDiscoveryButton").addEventListener("click", async () => {
   try {
     const result = await api("/jobs/discovery/run", {
       method: "POST",
-      body: JSON.stringify({ max_jobs: 12 }),
+      body: JSON.stringify({ max_candidates: 100 }),
     });
-    $("jobDiscoveryStatus").textContent = `Run ${result.status}: ${result.inserted_count} new · ${result.updated_count} updated · ${result.duplicate_count} duplicates · ${result.rejected_count} non-job pages filtered.`;
+    $("jobDiscoveryStatus").textContent = `Run ${result.status}: ${result.queries?.length || 0} queries · ${result.candidate_count || 0} unique candidate pages · ${result.fetched_count} fetched · ${result.inserted_count} new · ${result.updated_count} updated · ${result.duplicate_count} duplicates · ${result.rejected_count} filtered · ${result.llm_processed_count || 0} local Ollama extractions · ${result.hr_researched_count || 0} companies researched.`;
     await loadJobOpeningsPage();
     toast(`Job discovery finished: ${result.inserted_count} new openings.`);
   } catch (error) {
@@ -1247,6 +1295,12 @@ async function setupPush() {
 
   try {
     const config = await api("/config");
+    if (!config.web_push_enabled || !config.vapid_public_key) {
+      title.textContent = "Desktop notifications not configured";
+      description.textContent = "Web Push is disabled on this server. Job discovery and the rest of Home AI remain available.";
+      button.classList.add("hidden");
+      return;
+    }
 
     serviceWorkerRegistration = await navigator.serviceWorker.register(
       "/sw.js",

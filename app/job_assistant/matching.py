@@ -5,6 +5,29 @@ from typing import Any
 
 from app.job_assistant.normalization import normalize_text
 
+SKILL_ALIASES = {
+    "llm": "large language models",
+    "large language model": "large language models",
+    "large language models": "large language models",
+    "nlp": "natural language processing",
+    "natural language processing": "natural language processing",
+    "ml": "machine learning",
+    "machine learning": "machine learning",
+    "aws": "amazon web services",
+    "amazon web services": "amazon web services",
+    "gcp": "google cloud platform",
+    "google cloud": "google cloud platform",
+    "google cloud platform": "google cloud platform",
+    "nodejs": "node.js",
+    "reactjs": "react",
+}
+
+
+def _normalize_skill(value: str) -> str:
+    normalized = normalize_text(value)
+    return SKILL_ALIASES.get(normalized, normalized)
+
+
 STOP_WORDS = {
     "and", "or", "the", "for", "with", "from", "to", "of", "in", "on",
     "at", "a", "an", "engineer", "developer", "specialist", "senior", "junior",
@@ -19,7 +42,7 @@ def _profile_skill_names(profile: dict[str, Any]) -> set[str]:
             skills.update(item.get("technologies") or [])
     for item in profile.get("projects") or []:
         skills.update(item.get("technologies") or [])
-    return {normalize_text(item) for item in skills if isinstance(item, str) and item.strip()}
+    return {_normalize_skill(item) for item in skills if isinstance(item, str) and item.strip()}
 
 
 def _tokens(value: str | None) -> set[str]:
@@ -39,7 +62,7 @@ def calculate_job_match(
     preferences = profile.get("preferences") or {}
     candidate_skills = _profile_skill_names(profile)
     required_skills = {
-        normalize_text(item): item
+        _normalize_skill(item): item
         for item in (job.get("required_skills") or [])
         if isinstance(item, str) and item.strip()
     }
@@ -123,16 +146,38 @@ def calculate_job_match(
             reasons.append("Experience requirement could not be confirmed as aligned.")
 
     if not weights:
-        score = 0
+        raw_score = 0
         reasons.append("Add preferred job titles or skills to enable meaningful matching.")
     else:
         denominator = sum(weights.values())
-        score = round(
+        raw_score = round(
             sum(weights[key] * component_scores.get(key, 0.0) for key in weights)
             / denominator
             * 100
         )
 
+    # A title-only match is not evidence of technical fit. Likewise, one or two
+    # extracted requirements are too little evidence to justify a strong match.
+    # Keep the numeric score useful, but cap it and make the limitation explicit.
+    skill_evidence_count = len(required_skills)
+    score_cap = None
+    if skill_evidence_count == 0:
+        score_cap = 49
+        reasons.insert(
+            0, "Match confidence is limited: no required skills were identified in the vacancy."
+        )
+    elif skill_evidence_count < 3:
+        score_cap = 74
+        reasons.insert(
+            0, f"Match confidence is limited: only {skill_evidence_count} required skill(s) were identified."
+        )
+
+    score = min(raw_score, score_cap) if score_cap is not None else raw_score
+    evidence_level = (
+        "low" if skill_evidence_count == 0
+        else "limited" if skill_evidence_count < 3
+        else "adequate"
+    )
     category = "strong_match" if score >= 75 else "possible_match" if score >= 50 else "poor_match"
     return {
         "profile_revision": profile_revision,
@@ -144,8 +189,11 @@ def calculate_job_match(
         "scoring_evidence": {
             "weights": weights,
             "component_scores": component_scores,
-            "identified_required_skill_count": len(required_skills),
+            "identified_required_skill_count": skill_evidence_count,
             "verified_profile_skill_count": len(candidate_skills),
-            "method": "deterministic_keyword_overlap_v1",
+            "raw_score_before_evidence_cap": raw_score,
+            "score_cap_applied": score_cap,
+            "evidence_level": evidence_level,
+            "method": "deterministic_keyword_overlap_v2",
         },
     }

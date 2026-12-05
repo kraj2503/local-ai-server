@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.core.pwa_auth import require_pwa_session, verify_same_origin
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobListing, JobMatch
+from app.db.models.job_research import CompanySource, RecruiterContact
 from app.db.models.scheduled_job import ScheduledJob
 from app.db.session import get_db_session
 from app.job_assistant.discovery_service import JobDiscoveryService
@@ -21,6 +22,8 @@ from app.schemas.job_assistant import (
     JobListingListResponse,
     JobListingResponse,
     JobMatchSummary,
+    CompanySourceResponse,
+    RecruiterContactResponse,
 )
 
 router = APIRouter(
@@ -56,6 +59,9 @@ def _serialize_job(job: JobListing, match: JobMatch | None) -> JobListingRespons
         discovered_at=job.discovered_at,
         last_seen_at=job.last_seen_at,
         description=job.description,
+        extraction_confidence=job.extraction_confidence,
+        verification_status=job.verification_status,
+        source_type=job.source_type,
         required_skills=job.required_skills or [],
         match=match_summary,
     )
@@ -70,6 +76,7 @@ async def run_job_discovery(
     verify_same_origin(request)
     try:
         return await JobDiscoveryService(session).run(
+            max_candidates=payload.max_candidates,
             max_jobs=payload.max_jobs,
             trigger="manual",
         )
@@ -205,3 +212,36 @@ async def discovery_status(session: AsyncSession = Depends(get_db_session)):
         next_run_at=(schedule.next_run_at if schedule else None),
         last_run=last_run,
     )
+
+
+@router.get("/hr/contacts", response_model=list[RecruiterContactResponse])
+async def list_recruiter_contacts(
+    company: str | None = Query(default=None, max_length=300),
+    min_confidence: int = Query(default=0, ge=0, le=100),
+    limit: int = Query(default=50, ge=1, le=100),
+    session: AsyncSession = Depends(get_db_session),
+):
+    conditions = [RecruiterContact.confidence >= min_confidence]
+    if company:
+        conditions.append(RecruiterContact.company_name.ilike(f"%{company.strip()}%"))
+    result = await session.execute(
+        select(RecruiterContact).where(*conditions)
+        .order_by(RecruiterContact.confidence.desc(), RecruiterContact.last_verified_at.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
+
+
+@router.get("/hr/company-sources", response_model=list[CompanySourceResponse])
+async def list_company_sources(
+    company: str | None = Query(default=None, max_length=300),
+    limit: int = Query(default=50, ge=1, le=100),
+    session: AsyncSession = Depends(get_db_session),
+):
+    query = select(CompanySource)
+    if company:
+        query = query.where(CompanySource.company_name.ilike(f"%{company.strip()}%"))
+    result = await session.execute(
+        query.order_by(CompanySource.relevance_score.desc(), CompanySource.last_verified_at.desc()).limit(limit)
+    )
+    return list(result.scalars().all())

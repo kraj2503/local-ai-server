@@ -7,11 +7,11 @@ from app.job_assistant.discovery_service import JobDiscoveryService
 @task_registry.register("job_discovery")
 async def run_job_discovery(payload: dict):
     settings = get_settings()
-    max_jobs = payload.get("max_jobs", settings.job_discovery_max_jobs)
+    max_candidates = payload.get("max_candidates", payload.get("max_jobs", settings.job_discovery_max_jobs))
     session_factory = get_session_factory()
     async with session_factory() as session:
         result = await JobDiscoveryService(session).run(
-            max_jobs=int(max_jobs),
+            max_candidates=int(max_candidates),
             trigger="scheduled",
         )
         if result.status == "failed":

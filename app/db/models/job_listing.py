@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Float,
     String,
     Text,
     UniqueConstraint,
@@ -61,6 +62,9 @@ class JobListing(Base):
         JSONB, nullable=False, default=dict
     )
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    extraction_confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.5, server_default="0.5")
+    verification_status: Mapped[str] = mapped_column(String(30), nullable=False, default="verified", server_default="verified")
+    source_type: Mapped[str] = mapped_column(String(40), nullable=False, default="career_site", server_default="career_site")
 
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
@@ -139,6 +143,10 @@ class JobDiscoveryRun(Base):
     updated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     duplicate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rejected_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    candidate_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    fetch_failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    llm_processed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    hr_researched_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     errors: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
