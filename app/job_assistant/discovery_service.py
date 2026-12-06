@@ -472,7 +472,9 @@ class JobDiscoveryService:
         match_data = calculate_job_match(
             profile.model_dump(mode="json"),
             {"title": record.title, "location": record.location, "description": record.description,
-             "required_skills": record.required_skills, "experience_required": record.experience_required},
+             "required_skills": record.required_skills, "experience_required": record.experience_required,
+             "company": record.company, "salary_text": record.salary_text,
+             "work_arrangement": record.work_arrangement, "employment_type": record.employment_type},
             profile_revision=profile_revision,
         )
         match_result = await self.session.execute(select(JobMatch).where(
@@ -506,7 +508,11 @@ class JobDiscoveryService:
                 {
                     "title": listing.title,
                     "location": listing.location,
+                    "company": listing.company,
                     "description": listing.description,
+                    "salary_text": listing.salary_text,
+                    "work_arrangement": listing.work_arrangement,
+                    "employment_type": listing.employment_type,
                     "required_skills": listing.required_skills or [],
                     "experience_required": listing.experience_required,
                 },

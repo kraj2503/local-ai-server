@@ -29,7 +29,7 @@ def test_job_match_returns_transparent_skill_evidence_and_missing_skills():
     assert result["missing_skills"] == ["Docker"]
     assert 0 <= result["score"] <= 100
     assert result["category"] in {"strong_match", "possible_match", "poor_match"}
-    assert result["scoring_evidence"]["method"] == "deterministic_keyword_overlap_v2"
+    assert result["scoring_evidence"]["method"] == "deterministic_profile_aware_v3"
     assert any("preferred location" in reason.lower() for reason in result["reasons"])
 
 
