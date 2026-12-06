@@ -1434,7 +1434,7 @@ button:disabled {
 
 .job-openings-filters {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(150px, 1fr) minmax(120px, .7fr);
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
   gap: 12px;
   padding: 15px;
   border: 1px solid var(--border);
@@ -1445,6 +1445,29 @@ button:disabled {
 .job-openings-filters .profile-field {
   min-width: 0;
 }
+
+.job-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.job-status-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.job-status-chip.discovery-new { color: var(--green); border-color: #315947; }
+.job-status-chip.discovery-rediscovered { color: #e8c87d; border-color: #5f4b27; }
+.job-status-chip.freshness-stale { color: #e7a0a0; border-color: #704040; }
+.job-history-panel { display: grid; gap: 5px; margin: 10px 0; }
 
 .job-openings-count {
   margin: 0 2px -5px;

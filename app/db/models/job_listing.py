@@ -147,8 +147,38 @@ class JobDiscoveryRun(Base):
     fetch_failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     llm_processed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     hr_researched_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    rediscovered_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     errors: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class JobDiscoveryRunJob(Base):
+    """A durable link recording that a discovery run observed a job listing."""
+
+    __tablename__ = "job_discovery_run_jobs"
+    __table_args__ = (
+        Index("ix_job_discovery_run_jobs_job_seen_at", "job_id", "seen_at"),
+        Index("ix_job_discovery_run_jobs_run_status", "run_id", "discovery_status"),
+        CheckConstraint(
+            "discovery_status IN ('new', 'known', 'rediscovered')",
+            name="ck_job_discovery_run_jobs_status",
+        ),
+    )
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("job_discovery_runs.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("job_listings.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    discovery_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

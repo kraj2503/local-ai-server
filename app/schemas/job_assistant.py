@@ -36,6 +36,10 @@ class JobListingResponse(BaseModel):
     posted_at: datetime | None
     discovered_at: datetime
     last_seen_at: datetime
+    first_seen_at: datetime | None = None
+    last_checked_at: datetime | None = None
+    discovery_freshness: Literal["fresh", "aging", "stale"] | None = None
+    discovery_status: Literal["new", "known", "rediscovered"] | None = None
     description: str
     extraction_confidence: float = 0.5
     verification_status: str = "verified"
@@ -68,11 +72,22 @@ class JobDiscoveryRunResponse(BaseModel):
     fetch_failed_count: int = 0
     llm_processed_count: int = 0
     hr_researched_count: int = 0
+    rediscovered_count: int = 0
     errors: list[str]
     started_at: datetime
     finished_at: datetime | None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class JobDiscoveryHistoryItem(BaseModel):
+    run_id: UUID
+    trigger: str
+    run_status: str
+    discovery_status: Literal["new", "known", "rediscovered"]
+    run_started_at: datetime
+    run_finished_at: datetime | None = None
+    seen_at: datetime
 
 
 class JobDiscoveryStatusResponse(BaseModel):

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, func, or_, select
@@ -10,14 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.pwa_auth import require_pwa_session, verify_same_origin
 from app.db.models.career_profile import CareerProfile
-from app.db.models.job_listing import JobDiscoveryRun, JobListing, JobMatch
+from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
 from app.db.models.job_research import CompanySource, RecruiterContact
 from app.db.models.scheduled_job import ScheduledJob
 from app.db.session import get_db_session
 from app.job_assistant.discovery_service import JobDiscoveryService
+from app.job_assistant.discovery_history import calculate_discovery_freshness
 from app.schemas.job_assistant import (
     JobDiscoveryRequest,
     JobDiscoveryRunResponse,
+    JobDiscoveryHistoryItem,
     JobDiscoveryStatusResponse,
     JobListingListResponse,
     JobListingResponse,
@@ -33,7 +35,11 @@ router = APIRouter(
 )
 
 
-def _serialize_job(job: JobListing, match: JobMatch | None) -> JobListingResponse:
+def _serialize_job(
+    job: JobListing,
+    match: JobMatch | None,
+    discovery_status: str | None = None,
+) -> JobListingResponse:
     match_summary = JobMatchSummary()
     if match is not None:
         match_summary = JobMatchSummary(
@@ -60,6 +66,10 @@ def _serialize_job(job: JobListing, match: JobMatch | None) -> JobListingRespons
         posted_at=job.posted_at,
         discovered_at=job.discovered_at,
         last_seen_at=job.last_seen_at,
+        first_seen_at=job.first_seen_at,
+        last_checked_at=job.last_checked_at,
+        discovery_freshness=calculate_discovery_freshness(job.last_seen_at),
+        discovery_status=discovery_status,
         description=job.description,
         extraction_confidence=job.extraction_confidence,
         verification_status=job.verification_status,
@@ -91,12 +101,23 @@ async def list_job_openings(
     q: str | None = Query(default=None, max_length=200),
     category: str | None = Query(default=None, pattern="^(strong_match|possible_match|poor_match)$"),
     min_score: int | None = Query(default=None, ge=0, le=100),
+    discovery_status: str | None = Query(default=None, pattern="^(new|known|rediscovered)$"),
+    freshness: str | None = Query(default=None, pattern="^(fresh|aging|stale)$"),
+    sort_by: str = Query(default="match_score", pattern="^(match_score|newest|last_seen|title)$"),
+    sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_db_session),
 ):
     profile = await session.get(CareerProfile, 1)
     profile_revision = profile.revision if profile is not None else 0
+    latest_discovery_status = (
+        select(JobDiscoveryRunJob.discovery_status)
+        .where(JobDiscoveryRunJob.job_id == JobListing.id)
+        .order_by(JobDiscoveryRunJob.seen_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
     conditions = [JobListing.is_active.is_(True)]
     if q:
         pattern = f"%{q.strip()}%"
@@ -113,9 +134,25 @@ async def list_job_openings(
         conditions.append(JobMatch.category == category)
     if min_score is not None:
         conditions.append(JobMatch.score >= min_score)
+    if discovery_status:
+        conditions.append(latest_discovery_status == discovery_status)
+    if freshness:
+        # Keep freshness semantics identical to the serializer (7/30 day thresholds).
+        now = datetime.now(timezone.utc)
+        seven_day_cutoff = now - timedelta(days=7)
+        thirty_day_cutoff = now - timedelta(days=30)
+        if freshness == "fresh":
+            conditions.append(JobListing.last_seen_at >= seven_day_cutoff)
+        elif freshness == "aging":
+            conditions.extend([
+                JobListing.last_seen_at < seven_day_cutoff,
+                JobListing.last_seen_at >= thirty_day_cutoff,
+            ])
+        else:
+            conditions.append(JobListing.last_seen_at < thirty_day_cutoff)
 
     base = (
-        select(JobListing, JobMatch)
+        select(JobListing, JobMatch, latest_discovery_status.label("discovery_status"))
         .outerjoin(
             JobMatch,
             and_(
@@ -138,15 +175,23 @@ async def list_job_openings(
         .where(*conditions)
     )
     total = total_result.scalar_one()
+    sort_columns = {
+        "match_score": JobMatch.score,
+        "newest": JobListing.discovered_at,
+        "last_seen": JobListing.last_seen_at,
+        "title": JobListing.title,
+    }
+    sort_column = sort_columns[sort_by]
+    ordering = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+    if sort_by == "match_score":
+        ordering = ordering.nullslast()
     rows_result = await session.execute(
-        base.order_by(
-            JobMatch.score.desc().nullslast(),
-            JobListing.discovered_at.desc(),
-        ).limit(limit).offset(offset)
+        base.order_by(ordering, JobListing.discovered_at.desc(), JobListing.id.asc())
+        .limit(limit).offset(offset)
     )
     rows = rows_result.all()
     return JobListingListResponse(
-        items=[_serialize_job(job, match) for job, match in rows],
+        items=[_serialize_job(job, match, discovery_status) for job, match, discovery_status in rows],
         total=total,
         limit=limit,
         offset=offset,
@@ -160,8 +205,15 @@ async def get_job_opening(
 ):
     profile = await session.get(CareerProfile, 1)
     profile_revision = profile.revision if profile is not None else 0
+    latest_discovery_status = (
+        select(JobDiscoveryRunJob.discovery_status)
+        .where(JobDiscoveryRunJob.job_id == JobListing.id)
+        .order_by(JobDiscoveryRunJob.seen_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
     result = await session.execute(
-        select(JobListing, JobMatch)
+        select(JobListing, JobMatch, latest_discovery_status.label("discovery_status"))
         .outerjoin(
             JobMatch,
             and_(
@@ -174,7 +226,40 @@ async def get_job_opening(
     row = result.one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Job opening not found.")
-    return _serialize_job(row[0], row[1])
+    return _serialize_job(row[0], row[1], row[2])
+
+
+@router.get(
+    "/openings/{job_id}/discovery-history",
+    response_model=list[JobDiscoveryHistoryItem],
+)
+async def list_job_discovery_history(
+    job_id: uuid.UUID,
+    limit: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_db_session),
+):
+    job = await session.get(JobListing, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job opening not found.")
+    result = await session.execute(
+        select(JobDiscoveryRunJob, JobDiscoveryRun)
+        .join(JobDiscoveryRun, JobDiscoveryRun.id == JobDiscoveryRunJob.run_id)
+        .where(JobDiscoveryRunJob.job_id == job_id)
+        .order_by(JobDiscoveryRun.started_at.desc())
+        .limit(limit)
+    )
+    return [
+        JobDiscoveryHistoryItem(
+            run_id=run.id,
+            trigger=run.trigger,
+            run_status=run.status,
+            discovery_status=association.discovery_status,
+            run_started_at=run.started_at,
+            run_finished_at=run.finished_at,
+            seen_at=association.seen_at,
+        )
+        for association, run in result.all()
+    ]
 
 
 @router.get("/discovery/runs", response_model=list[JobDiscoveryRunResponse])

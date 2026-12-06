@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from typing import Any
@@ -15,10 +16,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.config import Settings, get_settings
 from app.db.models.career_profile import CareerProfile
-from app.db.models.job_listing import JobDiscoveryRun, JobListing, JobMatch
+from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
 from app.db.models.job_research import CompanySource, JobSourceBlocklist, RecruiterContact
 from app.job_assistant.ats import ATSFetchError, ats_api_hostname, fetch_public_ats_posting, looks_like_search_or_category_url
 from app.job_assistant.extraction import extract_job_fields, normalize_company_name
+from app.job_assistant.discovery_history import classify_discovery_status
 from app.job_assistant.llm_extraction import extract_with_local_ollama_detailed
 from app.job_assistant.matching import calculate_job_match
 from app.job_assistant.normalization import canonicalize_url
@@ -401,7 +403,8 @@ class JobDiscoveryService:
 
     async def _upsert_job(
         self, extracted: dict[str, Any], *, profile: CareerProfileData, profile_revision: int,
-    ) -> str:
+        discovery_run_id: uuid.UUID,
+    ) -> tuple[str, str]:
         result = await self.session.execute(
             select(JobListing).where(or_(
                 JobListing.canonical_url == extracted["canonical_url"],
@@ -410,6 +413,10 @@ class JobDiscoveryService:
         )
         record = result.scalar_one_or_none()
         now = datetime.now(timezone.utc)
+        discovery_status = classify_discovery_status(
+            is_new=record is None,
+            was_active=record.is_active if record is not None else None,
+        )
         outcome = "inserted"
         if record is None:
             record = JobListing(**extracted)
@@ -487,8 +494,19 @@ class JobDiscoveryService:
         else:
             for key, value in match_data.items():
                 setattr(match_record, key, value)
+        association = pg_insert(JobDiscoveryRunJob).values(
+            run_id=discovery_run_id,
+            job_id=record.id,
+            discovery_status=discovery_status,
+            seen_at=now,
+        )
+        association = association.on_conflict_do_update(
+            index_elements=[JobDiscoveryRunJob.run_id, JobDiscoveryRunJob.job_id],
+            set_={"seen_at": now},
+        )
+        await self.session.execute(association)
         await self.session.flush()
-        return outcome
+        return outcome, discovery_status
 
     async def _refresh_profile_matches(
         self, *, profile: CareerProfileData, profile_revision: int,
@@ -701,7 +719,7 @@ class JobDiscoveryService:
 
         searched_count = fetched_count = inserted_count = updated_count = 0
         duplicate_count = rejected_count = candidate_count = fetch_failed_count = 0
-        llm_processed_count = hr_researched_count = 0
+        llm_processed_count = hr_researched_count = rediscovered_count = 0
         llm_attempted_count = 0
         llm_failures: dict[str, int] = {}
         errors: list[str] = []
@@ -824,10 +842,15 @@ class JobDiscoveryService:
                     rejected_count += 1
                     continue
                 try:
-                    outcome = await self._upsert_job(
-                        extracted, profile=profile, profile_revision=profile_row.revision,
+                    outcome, discovery_status = await self._upsert_job(
+                        extracted,
+                        profile=profile,
+                        profile_revision=profile_row.revision,
+                        discovery_run_id=run_id,
                     )
                     await self.session.commit()
+                    if discovery_status == "rediscovered":
+                        rediscovered_count += 1
                     if outcome == "inserted":
                         inserted_count += 1
                     elif outcome == "updated":
@@ -897,6 +920,7 @@ class JobDiscoveryService:
             run.fetch_failed_count = fetch_failed_count
             run.llm_processed_count = llm_processed_count
             run.hr_researched_count = hr_researched_count
+            run.rediscovered_count = rediscovered_count
             run.errors = errors[:100]
             saved = inserted_count + updated_count + duplicate_count
             run.status = "partial" if errors and saved else ("failed" if errors and not saved else "completed")

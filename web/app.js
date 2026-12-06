@@ -900,6 +900,21 @@ function renderJobOpenings(items) {
     header.append(headingWrap, score);
     card.append(header);
 
+    const statusRow = document.createElement("div");
+    statusRow.className = "job-status-row";
+    const statusLabels = { new: "New", known: "Previously seen", rediscovered: "Rediscovered" };
+    const status = document.createElement("span");
+    status.className = `job-status-chip discovery-${job.discovery_status || "untracked"}`;
+    status.textContent = statusLabels[job.discovery_status] || "History starts with next discovery";
+    statusRow.append(status);
+    if (job.discovery_freshness) {
+      const freshness = document.createElement("span");
+      freshness.className = `job-status-chip freshness-${job.discovery_freshness}`;
+      freshness.textContent = `${job.discovery_freshness[0].toUpperCase()}${job.discovery_freshness.slice(1)} · last seen ${job.last_seen_at ? new Date(job.last_seen_at).toLocaleDateString() : "unknown"}`;
+      statusRow.append(freshness);
+    }
+    card.append(statusRow);
+
     const meta = document.createElement("div");
     meta.className = "job-opening-meta";
     [job.salary_text, job.work_arrangement, job.employment_type, job.experience_required]
@@ -938,12 +953,41 @@ function renderJobOpenings(items) {
     const details = document.createElement("details");
     details.className = "job-opening-details";
     const summary = document.createElement("summary");
-    summary.textContent = "Match, source and description details";
+    summary.textContent = "Match, source, discovery history and description";
     details.append(summary);
+    const historyPanel = document.createElement("div");
+    historyPanel.className = "job-history-panel muted small";
+    historyPanel.textContent = "Expand to load discovery observations.";
+    details.append(historyPanel);
+    let historyLoaded = false;
+    details.addEventListener("toggle", async () => {
+      if (!details.open || historyLoaded) return;
+      historyLoaded = true;
+      historyPanel.textContent = "Loading discovery history…";
+      try {
+        const history = await api(`/jobs/openings/${encodeURIComponent(job.id)}/discovery-history?limit=10`);
+        historyPanel.replaceChildren();
+        if (!history.length) {
+          historyPanel.textContent = "No run-level observations are recorded yet. History begins with the first discovery run after 1B is installed.";
+          return;
+        }
+        for (const entry of history) {
+          const line = document.createElement("div");
+          const observed = entry.seen_at ? new Date(entry.seen_at).toLocaleString() : "Unknown time";
+          line.textContent = `${observed} · ${statusLabels[entry.discovery_status] || entry.discovery_status} · ${entry.trigger} run (${entry.run_status})`;
+          historyPanel.append(line);
+        }
+      } catch (error) {
+        historyLoaded = false;
+        historyPanel.textContent = `Could not load discovery history: ${error.message}`;
+      }
+    });
 
     const detailMeta = document.createElement("div");
     detailMeta.className = "job-opening-meta job-opening-meta-secondary";
     [job.source_name || job.source_domain, job.source_type, job.verification_status,
+      job.first_seen_at ? `First seen ${new Date(job.first_seen_at).toLocaleDateString()}` : null,
+      job.last_checked_at ? `Last checked ${new Date(job.last_checked_at).toLocaleDateString()}` : null,
       `${Math.round((job.extraction_confidence || 0) * 100)}% extraction confidence`]
       .filter(Boolean)
       .forEach((value) => {
@@ -1028,9 +1072,17 @@ async function loadJobOpenings() {
   const query = $("jobOpeningsSearch").value.trim();
   const category = $("jobOpeningsCategory").value;
   const minScore = $("jobOpeningsMinScore").value;
+  const discoveryStatus = $("jobOpeningsDiscoveryStatus").value;
+  const freshness = $("jobOpeningsFreshness").value;
+  const sortBy = $("jobOpeningsSort").value;
+  const sortOrder = $("jobOpeningsSortOrder").value;
   if (query) params.set("q", query);
   if (category) params.set("category", category);
   if (minScore) params.set("min_score", minScore);
+  if (discoveryStatus) params.set("discovery_status", discoveryStatus);
+  if (freshness) params.set("freshness", freshness);
+  params.set("sort_by", sortBy);
+  params.set("sort_order", sortOrder);
 
   const result = await api(`/jobs/openings?${params.toString()}`);
   if (requestSequence !== jobOpeningsRequestSequence) return;
@@ -1083,7 +1135,7 @@ async function loadJobDiscoveryRuns() {
       summary.append(heading, time);
       const counts = document.createElement("span");
       counts.className = "muted small";
-      counts.textContent = `${run.candidate_count ?? 0} candidates · ${run.fetched_count} fetched · ${run.inserted_count} new · ${run.updated_count} updated · ${run.duplicate_count} duplicates · ${run.rejected_count} filtered · ${run.fetch_failed_count ?? 0} fetch failures · ${run.llm_processed_count ?? 0} Ollama extractions · ${run.hr_researched_count ?? 0} companies researched`;
+      counts.textContent = `${run.candidate_count ?? 0} candidates · ${run.fetched_count} fetched · ${run.inserted_count} new · ${run.updated_count} updated · ${run.rediscovered_count ?? 0} rediscovered · ${run.duplicate_count} duplicates · ${run.rejected_count} filtered · ${run.fetch_failed_count ?? 0} fetch failures · ${run.llm_processed_count ?? 0} Ollama extractions · ${run.hr_researched_count ?? 0} companies researched`;
       row.append(summary, counts);
       if (run.errors?.length) {
         const errors = document.createElement("details");
@@ -1209,7 +1261,7 @@ $("jobOpeningsTab").addEventListener("click", () => switchJobsPanel("openings"))
 $("refreshJobOpeningsButton").addEventListener("click", () => loadJobOpeningsPage());
 $("refreshJobRunsButton").addEventListener("click", () => loadJobDiscoveryRuns());
 
-for (const id of ["jobOpeningsSearch", "jobOpeningsCategory", "jobOpeningsMinScore"]) {
+for (const id of ["jobOpeningsSearch", "jobOpeningsCategory", "jobOpeningsMinScore", "jobOpeningsDiscoveryStatus", "jobOpeningsFreshness", "jobOpeningsSort", "jobOpeningsSortOrder"]) {
   $(id).addEventListener(id === "jobOpeningsSearch" ? "input" : "change", () => {
     if (jobOpeningsSearchTimer) clearTimeout(jobOpeningsSearchTimer);
     jobOpeningsSearchTimer = setTimeout(() => {
