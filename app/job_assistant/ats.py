@@ -6,10 +6,21 @@ import ssl
 from urllib.parse import parse_qsl, urlsplit
 
 class ATSFetchError(RuntimeError):
-    def __init__(self, category: str, detail: str = ""):
+    def __init__(self, category: str, detail: str = "", *, status_code: int | None = None):
         super().__init__(detail or category)
         self.category = category
         self.detail = detail
+        self.status_code = status_code
+
+
+def ats_api_hostname(url: str) -> str | None:
+    """Return the fixed public API host used by a supported ATS adapter."""
+    provider = identify_ats(url)
+    return {
+        "greenhouse": "boards-api.greenhouse.io",
+        "lever": "api.lever.co",
+        "ashby": "api.ashbyhq.com",
+    }.get(provider)
 
 
 ATS_HOSTS = {
@@ -137,8 +148,9 @@ async def fetch_public_ats_posting(url: str) -> str | None:
                 status = exc.response.status_code
                 if status == 404:
                     return None
-                if status == 403:
-                    raise ATSFetchError("http_403_access_restricted", f"HTTP {status}") from exc
+                if status in {401, 403}:
+                    category = "http_401_auth_required" if status == 401 else "http_403_access_restricted"
+                    raise ATSFetchError(category, f"HTTP {status}", status_code=status) from exc
                 if status == 429:
                     retry_after = exc.response.headers.get("Retry-After", "")
                     detail = f"HTTP {status}. Retry-After: {retry_after}." if retry_after else f"HTTP {status}"

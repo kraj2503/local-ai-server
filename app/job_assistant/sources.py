@@ -122,7 +122,20 @@ def _normalize_feed_job(*, source_name: str, source_url: Any, title: Any, compan
     }
 
 
-async def _get(client: httpx.AsyncClient, url: str, *, params: dict[str, Any] | None = None) -> httpx.Response:
+class FeedDomainBlocked(RuntimeError):
+    pass
+
+
+async def _get(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    blocked_domains: set[str] | None = None,
+) -> httpx.Response:
+    host = (urlsplit(url).hostname or "").casefold()
+    if blocked_domains and host in blocked_domains:
+        raise FeedDomainBlocked(host)
     response = await client.get(url, params=params, headers={"User-Agent": USER_AGENT, "Accept": "application/json, application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.5"})
     response.raise_for_status()
     if len(response.content) > MAX_FEED_BYTES:
@@ -157,8 +170,14 @@ def _profile_relevant(item: dict[str, Any], titles: list[str], skills: list[str]
     return skill_hits >= 2
 
 
-async def fetch_public_job_feeds(profile: Any, *, enabled: bool = True) -> tuple[list[dict[str, Any]], list[str]]:
-    """Fetch bounded public feeds; each adapter keeps original listing/apply links and attribution."""
+async def fetch_public_job_feeds(
+    profile: Any,
+    *,
+    enabled: bool = True,
+    blocked_domains: set[str] | None = None,
+    on_access_denied: Any | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Fetch bounded public feeds while honoring persisted host-level access denials."""
     if not enabled:
         return [], []
     titles = list(dict.fromkeys((profile.preferences.preferred_titles or [profile.professional_headline or ""])[:3]))
@@ -170,7 +189,7 @@ async def fetch_public_job_feeds(profile: Any, *, enabled: bool = True) -> tuple
 
     async with httpx.AsyncClient(timeout=FEED_TIMEOUT, trust_env=False, follow_redirects=False) as client:
         async def himalayas() -> list[dict[str, Any]]:
-            response = await _get(client, "https://himalayas.app/jobs/api/search", params={"q": keyword[:100], "country": "IN", "sort": "recent", "page": 1})
+            response = await _get(client, "https://himalayas.app/jobs/api/search", params={"q": keyword[:100], "sort": "recent", "page": 1}, blocked_domains=blocked_domains)
             data = response.json()
             jobs = data.get("jobs", []) if isinstance(data, dict) else []
             normalized = []
@@ -188,17 +207,29 @@ async def fetch_public_job_feeds(profile: Any, *, enabled: bool = True) -> tuple
                     currency = str(job.get("currency") or "").strip()
                     period = str(job.get("salaryPeriod") or "annual").strip()
                     salary = f"{currency} {job.get('minSalary') or '?'}–{job.get('maxSalary') or '?'} ({period})".strip()
+                # Preserve provider eligibility metadata without applying an India-only
+                # filter. Work authorization remains a per-listing decision for the user.
                 restrictions = job.get("locationRestrictions") or []
                 timezone_restrictions = job.get("timezoneRestrictions") or []
-                india_timezone_values = {"5.5", "+5.5", "utc+05:30", "utc+5:30", "+05:30", "05:30"}
-                timezone_ok = not timezone_restrictions or any(
-                    str(value).strip().casefold() in india_timezone_values
-                    for value in timezone_restrictions
-                )
-                normalized_restrictions = [str(value).strip().upper() for value in restrictions]
-                india_ok = (not restrictions or any(value in {"IN", "INDIA"} for value in normalized_restrictions)) and timezone_ok
+                if isinstance(restrictions, str):
+                    restrictions = [restrictions]
+                elif not isinstance(restrictions, (list, tuple)):
+                    restrictions = []
+                if isinstance(timezone_restrictions, str):
+                    timezone_restrictions = [timezone_restrictions]
+                elif not isinstance(timezone_restrictions, (list, tuple)):
+                    timezone_restrictions = []
                 raw_location = str(job.get("location") or "Remote").strip()
-                location = f"{raw_location} — India eligible" if india_ok else f"{raw_location} — eligibility restricted"
+                eligibility_parts = []
+                if restrictions:
+                    eligibility_parts.append(
+                        "Eligible locations: " + ", ".join(str(value) for value in restrictions[:12])
+                    )
+                if timezone_restrictions:
+                    eligibility_parts.append(
+                        "Timezone restrictions: " + ", ".join(str(value) for value in timezone_restrictions[:12])
+                    )
+                location = " — ".join([raw_location, *eligibility_parts]) if eligibility_parts else raw_location
                 item = _normalize_feed_job(
                     source_name="Himalayas", source_url=_himalayas_listing_url(job),
                     title=job.get("title"), company=job.get("companyName"),
@@ -212,7 +243,7 @@ async def fetch_public_job_feeds(profile: Any, *, enabled: bool = True) -> tuple
             return normalized
 
         async def remoteok() -> list[dict[str, Any]]:
-            response = await _get(client, "https://remoteok.com/api")
+            response = await _get(client, "https://remoteok.com/api", blocked_domains=blocked_domains)
             data = response.json()
             normalized = []
             for job in (data[1:] if isinstance(data, list) else []):
@@ -233,7 +264,7 @@ async def fetch_public_job_feeds(profile: Any, *, enabled: bool = True) -> tuple
             return normalized
 
         async def wwr() -> list[dict[str, Any]]:
-            response = await _get(client, "https://weworkremotely.com/categories/remote-programming-jobs.rss")
+            response = await _get(client, "https://weworkremotely.com/categories/remote-programming-jobs.rss", blocked_domains=blocked_domains)
             root = ET.fromstring(response.content)
             normalized = []
             for entry in root.findall(".//item")[:40]:
@@ -255,8 +286,17 @@ async def fetch_public_job_feeds(profile: Any, *, enabled: bool = True) -> tuple
 
         adapters = [("Himalayas", himalayas), ("Remote OK", remoteok), ("We Work Remotely", wwr)]
         outcomes = await asyncio.gather(*(adapter() for _, adapter in adapters), return_exceptions=True)
-        for (name, _), outcome in zip(adapters, outcomes):
-            if isinstance(outcome, BaseException):
+        for (name, adapter), outcome in zip(adapters, outcomes):
+            if isinstance(outcome, FeedDomainBlocked):
+                continue
+            if isinstance(outcome, httpx.HTTPStatusError):
+                status = outcome.response.status_code
+                endpoint = str(outcome.request.url)
+                host = (urlsplit(endpoint).hostname or "").casefold()
+                if status in {401, 403} and host and on_access_denied is not None:
+                    await on_access_denied(host, status, endpoint, f"HTTP {status} from public feed")
+                errors.append(f"{name} feed unavailable: HTTP {status}.")
+            elif isinstance(outcome, BaseException):
                 errors.append(f"{name} feed unavailable: {type(outcome).__name__}.")
 
     titles = list(dict.fromkeys((profile.preferences.preferred_titles or [])[:3]))

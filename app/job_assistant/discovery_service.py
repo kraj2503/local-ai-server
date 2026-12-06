@@ -11,12 +11,13 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.config import Settings, get_settings
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobListing, JobMatch
-from app.db.models.job_research import CompanySource, RecruiterContact
-from app.job_assistant.ats import ATSFetchError, fetch_public_ats_posting, looks_like_search_or_category_url
+from app.db.models.job_research import CompanySource, JobSourceBlocklist, RecruiterContact
+from app.job_assistant.ats import ATSFetchError, ats_api_hostname, fetch_public_ats_posting, looks_like_search_or_category_url
 from app.job_assistant.extraction import extract_job_fields, normalize_company_name
 from app.job_assistant.llm_extraction import extract_with_local_ollama_detailed
 from app.job_assistant.matching import calculate_job_match
@@ -63,6 +64,70 @@ class JobDiscoveryService:
         self._failed_domains: set[str] = set()
         self._domain_locks: dict[str, asyncio.Lock] = {}
         self._attempted_urls: set[str] = set()
+        self._blocked_domains: set[str] = set()
+        self._blocklist_lock = asyncio.Lock()
+
+    async def _load_blocked_domains(self) -> set[str]:
+        """Load exact denied hostnames once at the start of a discovery run."""
+        result = await self.session.execute(select(JobSourceBlocklist.domain))
+        self._blocked_domains = {str(domain).casefold() for domain in result.scalars().all()}
+        return self._blocked_domains
+
+    async def _record_access_denial(
+        self, domain: str, status_code: int, url: str, reason: str,
+    ) -> None:
+        """Persist an explicit 401/403 denial; never generalize to sibling subdomains."""
+        host = (domain or "").strip().rstrip(".").casefold()
+        if not host or status_code not in {401, 403}:
+            return
+        if len(host) > 253:
+            return
+        lock = getattr(self, "_blocklist_lock", None)
+        if lock is None:
+            lock = self._blocklist_lock = asyncio.Lock()
+        async with lock:
+            now = datetime.now(timezone.utc)
+            statement = pg_insert(JobSourceBlocklist).values(
+                domain=host,
+                status_code=status_code,
+                reason=(reason or f"HTTP {status_code}")[:500],
+                last_url=url[:2000] if url else None,
+                occurrence_count=1,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+            statement = statement.on_conflict_do_update(
+                index_elements=[JobSourceBlocklist.domain],
+                set_={
+                    "status_code": statement.excluded.status_code,
+                    "reason": statement.excluded.reason,
+                    "last_url": statement.excluded.last_url,
+                    "occurrence_count": JobSourceBlocklist.occurrence_count + 1,
+                    "last_seen_at": now,
+                },
+            )
+            await self.session.execute(statement)
+            await self.session.commit()
+            self._blocked_domains.add(host)
+            self._failed_domains.add(host)
+
+    @staticmethod
+    def _denial_status(detail: str) -> int | None:
+        match = re.search(r"\bhttp\s+(401|403)\b", detail or "", flags=re.I)
+        return int(match.group(1)) if match else None
+
+    @staticmethod
+    def _denial_host(detail: str, fallback: str) -> tuple[str, str]:
+        match = re.search(r"\bURL:\s*(https?://[^\s]+)", detail or "", flags=re.I)
+        if match:
+            denied_url = match.group(1).rstrip(".,);]")
+            try:
+                denied_host = (urlsplit(denied_url).hostname or "").casefold()
+                if denied_host:
+                    return denied_host, denied_url
+            except ValueError:
+                pass
+        return fallback, ""
 
     def _build_queries(self, profile: CareerProfileData) -> list[str]:
         return build_job_search_queries(profile)
@@ -124,19 +189,15 @@ class JobDiscoveryService:
                     continue
                 if looks_like_search_or_category_url(normalized_url):
                     continue
+                host = (urlsplit(normalized_url).hostname or "").casefold()
+                if host in getattr(self, "_blocked_domains", set()):
+                    continue
                 combined.setdefault(normalized_url, item)
         return list(combined.values()), errors, raw_result_count
 
     async def _fetch_candidate(
         self, item: dict[str, Any], semaphore: asyncio.Semaphore,
     ) -> tuple[dict[str, Any], str | None, str | None]:
-        # Structured feeds already contain a source-backed vacancy record. Preserve
-        # the provider's application URL and attribution; do not refetch the page.
-        prefetched = item.get("_prefetched_payload")
-        if isinstance(prefetched, str) and prefetched:
-            return item, prefetched, None
-
-        _, fetch_tool = self._get_tools()
         url = item.get("url")
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             return item, None, "invalid_url"
@@ -154,14 +215,30 @@ class JobDiscoveryService:
             return item, None, "duplicate_url_skipped"
         self._attempted_urls.add(normalized_url)
 
-        # A failure earlier in this run is more specific than a persisted cooldown.
-        # Keep the two states distinct for diagnostics while skipping both safely.
+        # A structured feed payload still belongs to its source hostname and must
+        # respect the same persistent blocklist as fetched pages.
+        if host in getattr(self, "_blocked_domains", set()):
+            return item, None, "domain_blocklisted"
+        prefetched = item.get("_prefetched_payload")
+        if isinstance(prefetched, str) and prefetched:
+            return item, prefetched, None
+
+        _, fetch_tool = self._get_tools()
+        api_host = ats_api_hostname(url)
+        if api_host and api_host in getattr(self, "_blocked_domains", set()):
+            return item, None, "ats_api_domain_blocklisted"
+
         if host in self._failed_domains:
             return item, None, "domain_skipped_after_previous_failure"
         if cooldown_remaining(host) > 0:
             return item, None, "domain_in_cooldown"
+
         lock = self._domain_locks.setdefault(host, asyncio.Lock())
         async with lock:
+            if host in getattr(self, "_blocked_domains", set()):
+                return item, None, "domain_blocklisted"
+            if api_host and api_host in getattr(self, "_blocked_domains", set()):
+                return item, None, "ats_api_domain_blocklisted"
             if host in self._failed_domains or cooldown_remaining(host) > 0:
                 return item, None, "domain_skipped_after_previous_failure"
             async with semaphore:
@@ -172,6 +249,12 @@ class JobDiscoveryService:
                 except ATSFetchError as exc:
                     self._failed_domains.add(host)
                     mark_source_failure(host, exc.category, detail=exc.detail)
+                    if exc.status_code in {401, 403}:
+                        await self._record_access_denial(host, exc.status_code, url, exc.detail)
+                        if api_host:
+                            await self._record_access_denial(
+                                api_host, exc.status_code, url, f"ATS API denied: {exc.detail}",
+                            )
                     return item, None, exc.category
                 except asyncio.TimeoutError:
                     self._failed_domains.add(host)
@@ -189,17 +272,18 @@ class JobDiscoveryService:
             detail = payload.partition(":")[2].strip()
             folded = detail.casefold()
             if "http 404" in folded:
-                return item, payload, "http_404_not_found"  # URL-specific; do not cool down the host.
-            if "http 403" in folded:
-                self._failed_domains.add(host)
-                mark_source_failure(host, "http_403_access_restricted", detail=detail)
-                return item, payload, "http_403_access_restricted"
+                return item, payload, "http_404_not_found"
+            denied_status = self._denial_status(detail)
+            if denied_status:
+                category = "http_401_auth_required" if denied_status == 401 else "http_403_access_restricted"
+                denied_host, denied_url = self._denial_host(detail, host)
+                await self._record_access_denial(denied_host, denied_status, denied_url or url, detail)
+                mark_source_failure(denied_host, category, detail=detail)
+                return item, payload, category
             if "http 429" in folded:
-                self._failed_domains.add(host)
                 mark_source_failure(host, "http_429_rate_limited", detail=detail)
                 return item, payload, "http_429_rate_limited"
-            if "http 5" in folded:
-                self._failed_domains.add(host)
+            if re.search(r"\bhttp\s+5\d\d\b", folded):
                 mark_source_failure(host, "http_5xx_server_error", detail=detail)
                 return item, payload, "http_5xx_server_error"
             if "tls_certificate_error" in folded or "certificate" in folded or "ssl" in folded:
@@ -488,6 +572,9 @@ class JobDiscoveryService:
                     continue
                 if looks_like_search_or_category_url(canonical_url):
                     continue
+                source_host = (urlsplit(canonical_url).hostname or "").casefold()
+                if source_host in getattr(self, "_blocked_domains", set()):
+                    continue
                 result_text = " ".join(
                     str(item.get(key) or "") for key in ("title", "snippet")
                 )
@@ -525,7 +612,14 @@ class JobDiscoveryService:
                     page = await asyncio.wait_for(fetch_tool.ainvoke({"url": url}), timeout=20)
                 except Exception:
                     continue
-                if not isinstance(page, str) or page.startswith("Web fetch failed:"):
+                if isinstance(page, str) and page.startswith("Web fetch failed:"):
+                    detail = page.partition(":")[2].strip()
+                    denied_status = self._denial_status(detail)
+                    if denied_status:
+                        denied_host, denied_url = self._denial_host(detail, source_host)
+                        await self._record_access_denial(denied_host, denied_status, denied_url or url, detail)
+                    continue
+                if not isinstance(page, str):
                     continue
                 from app.job_assistant.extraction import parse_fetch_output
                 parsed = parse_fetch_output(page)
@@ -591,6 +685,8 @@ class JobDiscoveryService:
         self._failed_domains.clear()
         self._domain_locks.clear()
         self._attempted_urls.clear()
+        self._blocked_domains.clear()
+        self._blocklist_lock = asyncio.Lock()
         run = JobDiscoveryRun(trigger=trigger, status="running", queries=[])
         self.session.add(run)
         await self.session.commit()
@@ -608,6 +704,7 @@ class JobDiscoveryService:
             if profile_row is None or profile_row.revision < 1:
                 raise CareerProfileRequiredError("Save your verified career profile before running job discovery.")
             profile = CareerProfileData.model_validate(profile_row.profile_data)
+            await self._load_blocked_domains()
             if not (profile.preferences.preferred_titles or profile.professional_headline or profile.skills):
                 raise CareerProfileRequiredError("Add preferred job titles, a professional headline or skills before searching.")
 
@@ -646,7 +743,12 @@ class JobDiscoveryService:
                 errors.extend(funded_errors)
                 searched_count += funded_searched
 
-            feed_candidates, feed_errors = await fetch_public_job_feeds(profile, enabled=self.settings.job_discovery_public_feeds_enabled)
+            feed_candidates, feed_errors = await fetch_public_job_feeds(
+                profile,
+                enabled=self.settings.job_discovery_public_feeds_enabled,
+                blocked_domains=self._blocked_domains,
+                on_access_denied=self._record_access_denial,
+            )
             errors.extend(feed_errors)
             # Prioritize funded-company follow-ups and profile-filtered structured feeds,
             # then fill the remaining candidate budget from general web discovery.
@@ -677,7 +779,7 @@ class JobDiscoveryService:
                     continue
                 item, payload, fetch_error = result
                 if fetch_error:
-                    if fetch_error not in {"domain_skipped_after_previous_failure", "domain_in_cooldown", "duplicate_url_skipped"}:
+                    if fetch_error not in {"domain_skipped_after_previous_failure", "domain_in_cooldown", "duplicate_url_skipped", "domain_blocklisted", "ats_api_domain_blocklisted"}:
                         fetch_failed_count += 1
                         errors.append(f"{fetch_error}: {str(item.get('url') or '')[:250]}")
                 if payload and not payload.startswith("Web fetch failed:"):

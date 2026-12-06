@@ -129,3 +129,75 @@ def test_public_feed_filter_keeps_role_or_skill_relevant_jobs_only():
         {"title": "Customer Support Associate", "snippet": "Handle customer tickets and billing"},
         ["AI Engineer"], ["Python", "LangGraph"],
     )
+
+
+
+def test_feed_fetch_skips_exact_blocklisted_provider_host():
+    import asyncio
+    import pytest
+    from app.job_assistant.sources import FeedDomainBlocked, _get
+
+    class FakeClient:
+        async def get(self, *args, **kwargs):
+            raise AssertionError("A blocklisted feed endpoint must not be requested.")
+
+    async def scenario():
+        with pytest.raises(FeedDomainBlocked):
+            await _get(
+                FakeClient(),
+                "https://remoteok.com/api",
+                blocked_domains={"remoteok.com"},
+            )
+
+    asyncio.run(scenario())
+
+
+def test_access_denial_status_parser_only_matches_explicit_http_401_or_403():
+    import pytest
+    pytest.importorskip("pgvector")
+    from app.job_assistant.discovery_service import JobDiscoveryService
+
+    assert JobDiscoveryService._denial_status("HTTP 401.") == 401
+    assert JobDiscoveryService._denial_status("request failed: HTTP 403 forbidden") == 403
+    assert JobDiscoveryService._denial_status("HTTP 429 rate limited") is None
+    assert JobDiscoveryService._denial_status("HTTP 500 server error") is None
+
+
+def test_blocklist_upsert_is_exact_host_and_persistent_conflict_safe():
+    import asyncio
+    import pytest
+    pytest.importorskip("pgvector")
+    from app.job_assistant.discovery_service import JobDiscoveryService
+
+    class FakeSession:
+        def __init__(self):
+            self.statements = []
+            self.commits = 0
+
+        async def execute(self, statement):
+            self.statements.append(statement)
+
+        async def commit(self):
+            self.commits += 1
+
+    async def scenario():
+        service = JobDiscoveryService.__new__(JobDiscoveryService)
+        service.session = FakeSession()
+        service._blocked_domains = set()
+        service._failed_domains = set()
+        service._blocklist_lock = asyncio.Lock()
+
+        await service._record_access_denial(
+            "Jobs.Example.com.", 403,
+            "https://jobs.example.com/opening/1",
+            "HTTP 403 forbidden",
+        )
+        statement = service.session.statements[0]
+        sql = str(statement.compile(dialect=__import__("sqlalchemy").dialects.postgresql.dialect()))
+        assert "ON CONFLICT" in sql
+        assert "occurrence_count" in sql
+        assert service._blocked_domains == {"jobs.example.com"}
+        assert "example.com" not in service._blocked_domains
+        assert service.session.commits == 1
+
+    asyncio.run(scenario())

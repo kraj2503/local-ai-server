@@ -292,7 +292,7 @@ def build_web_fetch_tool(
         except aiohttp.ClientResponseError as exc:
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
             suffix = f" Retry-After: {retry_after}." if retry_after else ""
-            return f"Web fetch failed: HTTP {exc.status}.{suffix}"
+            return f"Web fetch failed: HTTP {exc.status} URL: {current_url}.{suffix}"
 
         except aiohttp.ClientConnectorError as exc:
             os_error = getattr(exc, "os_error", None)

@@ -135,3 +135,37 @@ async def test_ats_rate_limit_is_reported_instead_of_falling_back_to_page_fetch(
         await fetch_public_ats_posting("https://boards.greenhouse.io/acme/jobs/12345")
     assert captured.value.category == "http_429_rate_limited"
     assert "Retry-After: 90" in captured.value.detail
+
+
+
+@pytest.mark.anyio
+async def test_ats_adapter_classifies_http_401_as_auth_required_and_exposes_status(monkeypatch):
+    import httpx
+    from app.job_assistant.ats import ATSFetchError, fetch_public_ats_posting
+
+    class FakeResponse:
+        content = b"{}"
+
+        def raise_for_status(self):
+            request = httpx.Request("GET", "https://boards-api.greenhouse.io/v1/boards/acme/jobs/12345")
+            response = httpx.Response(401, request=request)
+            raise httpx.HTTPStatusError("authentication required", request=request, response=response)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    with pytest.raises(ATSFetchError) as captured:
+        await fetch_public_ats_posting("https://boards.greenhouse.io/acme/jobs/12345")
+    assert captured.value.category == "http_401_auth_required"
+    assert captured.value.status_code == 401

@@ -50,3 +50,18 @@ class RecruiterContact(Base):
     confidence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+
+class JobSourceBlocklist(Base):
+    """Exact hostnames that explicitly denied public unauthenticated access."""
+
+    __tablename__ = "job_source_blocklist"
+
+    domain: Mapped[str] = mapped_column(String(253), primary_key=True)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    last_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    occurrence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

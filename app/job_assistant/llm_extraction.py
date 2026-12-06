@@ -94,7 +94,7 @@ async def extract_with_local_ollama_detailed(
     try:
         raw = await asyncio.wait_for(
             provider.generate(
-                messages, model=model, temperature=0.0, reasoning=False, num_predict=1200
+                messages, model=model, temperature=0.0, reasoning=False, num_predict=512
             ),
             timeout=timeout_seconds,
         )

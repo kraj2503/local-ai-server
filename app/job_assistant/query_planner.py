@@ -6,7 +6,11 @@ from app.schemas.career_profile import CareerProfileData
 
 
 def build_job_search_queries(profile: CareerProfileData) -> list[str]:
-    """Build a 15–20 query plan spanning direct hiring, startup boards and funding news."""
+    """Build a bounded, profile-led search plan spanning worldwide and remote roles.
+
+    Preferred locations influence a subset of searches; they are not eligibility
+    filters and never suppress otherwise relevant jobs in other countries.
+    """
     preferences = profile.preferences
     titles = list(dict.fromkeys(
         item.strip() for item in (preferences.preferred_titles or [])[:3]
@@ -19,7 +23,11 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
     if not titles:
         titles = ["Software Engineer"]
 
-    location = (preferences.preferred_locations or [profile.personal.current_location or "India"])[0]
+    preferred_location = (
+        preferences.preferred_locations[0].strip()
+        if preferences.preferred_locations and preferences.preferred_locations[0].strip()
+        else None
+    )
     year = datetime.now().year
     queries: list[str] = []
 
@@ -28,38 +36,38 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
         if query and query not in queries and len(queries) < 20:
             queries.append(query)
 
-    # Profile-led searches, plus company career pages rather than only aggregators.
+    # Global and work-from-anywhere searches are first-class, not fallbacks.
     for title in titles:
-        add(f'"{title}" jobs {location} remote company careers')
+        add(f'"{title}" jobs worldwide remote work from anywhere')
+    if preferred_location:
+        add(f'"{titles[0]}" jobs {preferred_location} remote visa sponsorship')
     if len(titles) > 1:
         role_expression = " OR ".join(f'"{title}"' for title in titles[:3])
-        add(f'({role_expression}) jobs {location} hiring')
+        add(f'({role_expression}) jobs worldwide remote hiring')
 
-    # ATS search discovers direct vacancies across companies of all sizes.
+    # Direct public ATS listings across international employers.
     for domain in ("boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com"):
         add(f'site:{domain} ("{titles[0]}" OR "{titles[-1]}")')
 
-    # Startup ecosystems and hiring platforms; no company-size preference.
+    # Startup ecosystems and hiring platforms.
     add(f'site:wellfound.com/jobs "{titles[0]}"')
     add(f'site:workatastartup.com "{titles[0]}" hiring')
-    add(f'"{titles[0]}" startup hiring careers {location}')
+    add(f'"{titles[0]}" startup hiring careers worldwide remote')
 
-    # Funding is a company discovery signal, not a vacancy. These results are
-    # separately processed and followed by targeted searches of official hiring pages.
-    add(f'AI startups raised funding hiring India past 90 days {year}')
+    # Funding is a company discovery signal, not a vacancy.
+    add(f'AI startups raised funding hiring worldwide past 90 days {year}')
     add(f'"{titles[0]}" startup funding raised Series A OR Series B past 90 days')
-    add(f'venture funding recently funded technology companies hiring India {year}')
+    add(f'venture funding announcements from technology companies hiring globally {year}')
 
     skills = [item.strip() for item in profile.skills[:6] if isinstance(item, str) and item.strip()]
     if skills:
-        add(f'"{skills[0]}" "{skills[1] if len(skills) > 1 else titles[0]}" jobs India')
+        add(f'"{skills[0]}" "{skills[1] if len(skills) > 1 else titles[0]}" jobs worldwide')
         add(f'"{skills[-1]}" engineer jobs remote worldwide')
 
-    # Explicit compensation searches; never infer salary from company funding.
-    add(f'"{titles[0]}" salary compensation pay range India remote')
+    # Compensation searches should not be constrained to one country.
+    add(f'"{titles[0]}" salary compensation pay range worldwide remote')
 
-    # One industry-aware search helps surface funded vertical AI/SaaS companies.
     if preferences.industries:
-        add(f'AI startup hiring {preferences.industries[0]} {location} careers')
+        add(f'"{titles[0]}" hiring {preferences.industries[0]} worldwide remote careers')
 
     return queries[:17]

@@ -13,8 +13,10 @@ from app.job_assistant.llm_extraction import (
 class FakeProvider:
     def __init__(self, response):
         self.response = response
+        self.calls = []
 
     async def generate(self, messages, **kwargs):
+        self.calls.append(kwargs)
         return self.response
 
 
@@ -75,6 +77,38 @@ async def test_detailed_local_extraction_reports_validated_success():
     )
     assert outcome.status == "success"
     assert outcome.fields["company"] == "Example Labs"
+
+
+@pytest.mark.anyio
+async def test_detailed_local_extraction_uses_bounded_non_reasoning_generation():
+    source = "AI Engineer at Example Labs. Location: Pune."
+    response = {
+        "title": {"value": "AI Engineer", "evidence": "AI Engineer"},
+        "company": {"value": "Example Labs", "evidence": "Example Labs"},
+        "location": {"value": "Pune", "evidence": "Location: Pune"},
+        "employment_type": {"value": None, "evidence": None},
+        "work_arrangement": {"value": None, "evidence": None},
+        "salary_text": {"value": None, "evidence": None},
+        "experience_required": {"value": None, "evidence": None},
+        "requisition_id": {"value": None, "evidence": None},
+        "required_skills": [],
+        "confidence": 0.8,
+    }
+    provider = FakeProvider(json.dumps(response))
+
+    outcome = await extract_with_local_ollama_detailed(
+        provider=provider,
+        model="local-test",
+        source_text=source,
+        search_title="AI Engineer",
+    )
+
+    assert outcome.status == "success"
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning"] is False
+    assert provider.calls[0]["num_predict"] == 512
+    assert provider.calls[0]["temperature"] == 0.0
+
 
 
 @pytest.mark.anyio
