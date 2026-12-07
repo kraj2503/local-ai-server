@@ -198,7 +198,7 @@ def build_smart_home_tools(session, settings):
 
         if command == "color" and not isinstance(value, str):
             return "Invalid value: color must be a named color string."
-        
+
         try:
             device, credentials = await _registered_device(device_id)
             ip, version, before, _ = await discover_device(
@@ -208,12 +208,15 @@ def build_smart_home_tools(session, settings):
             if command == "color":
                 _, color_data = _encode_color(value)
                 # DP21 selects colour mode; DP24 is HSV colour_data_v2.
-                await set_datapoint(ip, version, credentials, "21", 1)
+                await set_datapoint(ip, version, credentials, "21", "colour")
                 await set_datapoint(ip, version, credentials, "24", color_data)
                 verified = await read_status(ip, version, credentials)
                 mode = _status_value(verified, "21")
                 actual_color = _status_value(verified, "24")
-                if not _matches(mode, 1) or str(actual_color).casefold() != color_data:
+                if (
+                    str(mode).casefold() != "colour"
+                    or str(actual_color).casefold() != color_data
+                ):
                     raise SmartHomeError(
                         "The bulb did not confirm the requested colour mode/data "
                         f"(mode={mode!r}, color_data={actual_color!r})."
