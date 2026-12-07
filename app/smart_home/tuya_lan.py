@@ -220,7 +220,7 @@ async def set_datapoint(
             version=float(version),
         )
         device.set_socketTimeout(3)
-        response = device.set_value(value, datapoint)
+        response = device.set_value(datapoint, value)
         if isinstance(response, dict) and response.get("Error"):
             raise SmartHomeError("Tuya rejected the requested device command.")
         return response if isinstance(response, dict) else {"result": response}

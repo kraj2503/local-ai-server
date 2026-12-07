@@ -89,6 +89,7 @@ Ask a concise clarifying question when required information is missing.
 Do not expose secrets or execute arbitrary code or shell commands.
 """
 
+
 class ChatService:
 
     def __init__(
@@ -458,31 +459,31 @@ class ChatService:
         agent_messages.insert(1, SystemMessage(content=context))
 
         reminder_tool_intent = bool(
-                re.search(
-                    r"\b(?:list|show|view|what|check|cancel|delete|remove)\b.*\breminders?\b"
-                    r"|\bmy reminders?\b|\bdo i have any reminders?\b",
-                    request.message,
-                    re.IGNORECASE,
-                )
+            re.search(
+                r"\b(?:list|show|view|what|check|cancel|delete|remove)\b.*\breminders?\b"
+                r"|\bmy reminders?\b|\bdo i have any reminders?\b",
+                request.message,
+                re.IGNORECASE,
             )
+        )
 
         reminder_tools_needed = (
-                pending_action is not None
-                or forced_schedule is not None
-                or reminder_tool_intent
-            )
+            pending_action is not None
+            or forced_schedule is not None
+            or reminder_tool_intent
+        )
 
         tools = []
 
         if reminder_tools_needed:
             tools.extend(
-                    build_reminder_tools(
-                        session=self.session,
-                        conversation_id=conversation_id,
-                        timezone=timezone,
-                        forced_schedule=forced_schedule,
-                    )
+                build_reminder_tools(
+                    session=self.session,
+                    conversation_id=conversation_id,
+                    timezone=timezone,
+                    forced_schedule=forced_schedule,
                 )
+            )
 
         tools.append(build_web_search_tool(self.settings.searxng_base_url))
         tools.append(build_web_fetch_tool())
