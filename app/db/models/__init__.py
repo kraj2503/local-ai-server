@@ -11,6 +11,7 @@ from app.db.models.job_execution import JobExecution
 from app.db.models.notification import Notification
 from app.db.models.push_subscription import PushSubscription
 from app.db.models.notification_delivery import NotificationDelivery
+from app.db.models.smart_home_device import SmartHomeDevice
 
 __all__ = [
     "CareerProfile",
@@ -31,4 +32,5 @@ __all__ = [
     "Notification",
     "PushSubscription",
     "NotificationDelivery",
+    "SmartHomeDevice",
 ]

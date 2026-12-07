@@ -17,6 +17,7 @@ from pathlib import Path
 from fastapi.staticfiles import StaticFiles
 from app.api.routes import pwa, job_assistant
 from app.api.routes import job_assistant_discovery
+from app.api.routes import smart_home
 from app.job_assistant.scheduling import ensure_default_discovery_schedule
 
 # Importing this module registers the available task handlers.
@@ -99,6 +100,7 @@ app.include_router(router.router)
 app.include_router(pwa.router)
 app.include_router(job_assistant.router)
 app.include_router(job_assistant_discovery.router)
+app.include_router(smart_home.router)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_DIR.mkdir(parents=True, exist_ok=True)

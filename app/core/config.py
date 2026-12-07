@@ -1,6 +1,7 @@
 from functools import lru_cache
 
 from pydantic import Field, SecretStr
+from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -83,6 +84,13 @@ class Settings(BaseSettings):
     job_discovery_hr_research_enabled: bool = True
     job_discovery_hr_company_limit: int = Field(default=5, ge=0, le=15)
     job_discovery_hr_pages_per_company: int = Field(default=2, ge=0, le=3)
+
+    # Local smart-home integration. Credentials remain in the external file;
+    # never copy the local key into the database or browser configuration.
+    smart_home_enabled: bool = True
+    smart_home_credentials_file: Path | None = None
+    smart_home_scan_timeout_seconds: int = Field(default=2, ge=1, le=5)
+    smart_home_scan_concurrency: int = Field(default=32, ge=1, le=64)
 
 
 @lru_cache
