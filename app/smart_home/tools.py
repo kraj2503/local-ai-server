@@ -174,18 +174,31 @@ def build_smart_home_tools(session, settings):
         device_id: str, command: str, value: bool | int | str
     ) -> str:
         mapping = {"power": "20", "brightness": "22"}
+
         if command not in {*mapping, "color"}:
             return "Unsupported command. Use power, brightness, or color."
-        if command == "power" and not isinstance(value, bool):
-            return "Invalid value: power must be true or false."
+
+        if command == "power":
+            if isinstance(value, str):
+                normalized = value.strip().casefold()
+                if normalized in {"true", "1", "on"}:
+                    value = True
+                elif normalized in {"false", "0", "off"}:
+                    value = False
+                else:
+                    return "Invalid value: power must be true or false."
+            elif not isinstance(value, bool):
+                return "Invalid value: power must be true or false."
+
         if command == "brightness":
             if isinstance(value, bool) or not isinstance(value, int):
                 return "Invalid value: brightness must be an integer."
             if not 10 <= value <= 1000:
                 return "Invalid value: brightness must be between 10 and 1000."
+
         if command == "color" and not isinstance(value, str):
             return "Invalid value: color must be a named color string."
-
+        
         try:
             device, credentials = await _registered_device(device_id)
             ip, version, before, _ = await discover_device(
