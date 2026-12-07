@@ -17,6 +17,7 @@ from app.services.exceptions import ConversationNotFoundError
 from app.agents.agent import HomeAIAgent
 from app.services.chat_action_service import ChatActionService
 from app.tools.registry import build_reminder_tools
+from app.smart_home.tools import build_smart_home_tools
 from app.tools.web_search import build_web_search_tool
 from app.tools.web_fetch import build_web_fetch_tool
 import logging
@@ -43,6 +44,15 @@ Be clear and concise. If you do not know something, say so.
 You have tools that perform real operations. Use them when the user asks you to
 create, list, or cancel reminders. Never claim that an operation succeeded unless
 a tool returned a successful result. Never invent tool results.
+
+Smart Home:
+- Use the smart-home tools when the user asks to list, inspect, or control
+  registered lights or other smart-home devices.
+- List registered devices to obtain their exact device_id before operating.
+- Do not claim a device changed state unless the control tool confirms it
+  using a subsequent device-status read.
+- Device discovery is user-triggered in the Smart Home interface; do not
+  scan the LAN from chat or invent devices that are not registered.
 
 Research and web access:
 - Use web_search when a question requires current information, external
@@ -467,10 +477,22 @@ class ChatService:
             )
         )
 
+        smart_home_tool_intent = bool(
+            re.search(
+                r"\b(?:bulb|light|lights|lamp|brightness|smart[\s-]?home)\b"
+                r"|\b(?:turn|switch)\s+(?:the\s+)?(?:on|off)\b",
+                request.message,
+                re.IGNORECASE,
+            )
+        )
+
         reminder_tools_needed = (
             pending_action is not None
             or forced_schedule is not None
             or reminder_tool_intent
+        )
+        smart_home_tools_needed = (
+            smart_home_tool_intent and bool(getattr(self.settings, "smart_home_enabled", True))
         )
 
         tools = []
@@ -482,6 +504,14 @@ class ChatService:
                     conversation_id=conversation_id,
                     timezone=timezone,
                     forced_schedule=forced_schedule,
+                )
+            )
+
+        if smart_home_tools_needed:
+            tools.extend(
+                build_smart_home_tools(
+                    session=self.session,
+                    settings=self.settings,
                 )
             )
 
@@ -517,7 +547,7 @@ class ChatService:
             bound_model,
             tools,
             recovery_model=recovery_model,
-            requires_tool=reminder_tools_needed,
+            requires_tool=reminder_tools_needed or smart_home_tools_needed,
         )
         return agent, agent_messages
 
@@ -556,8 +586,8 @@ class ChatService:
                 ).strip()
                 if agent.requires_tool and not agent.tool_calls_executed:
                     generated_message = (
-                        "I understood this as a reminder action, but the model did "
-                        "not invoke the reminder tool. Nothing was changed. Please "
+                        "I understood this as an action request, but the model did "
+                        "not invoke the required tool. Nothing was changed. Please "
                         "try phrasing the request again."
                     )
                 elif not generated_message:
@@ -648,8 +678,8 @@ class ChatService:
             generated_message = "".join(answer_parts).strip()
             if agent.requires_tool and not agent.tool_calls_executed:
                 generated_message = (
-                    "I understood this as a reminder action, but the model did "
-                    "not invoke the reminder tool. Nothing was changed. Please "
+                    "I understood this as an action request, but the model did "
+                    "not invoke the required tool. Nothing was changed. Please "
                     "try phrasing the request again."
                 )
             if not generated_message:

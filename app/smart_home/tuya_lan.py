@@ -166,20 +166,25 @@ async def discover_device(
     """Resolve the device's current DHCP address by authenticated identity."""
     credentials = load_credentials(settings.smart_home_credentials_file)
 
-    # Fast path: try the cached address before scanning the LAN.
-    candidates: list[str] = []
+    # Authenticate the cached endpoint first. A healthy cached address must
+    # never trigger a subnet scan.
     if last_ip:
-        candidates.append(last_ip)
+        authenticated = await authenticated_status(last_ip, credentials)
+        if authenticated is not None:
+            version, status = authenticated
+            return last_ip, version, status, credentials
+
+    # Only scan when there is no cached endpoint or its identity check failed.
     networks = get_local_networks()
-    candidates.extend(await find_tuya_hosts(
+    candidates = await find_tuya_hosts(
         networks,
         timeout=settings.smart_home_scan_timeout_seconds,
         concurrency=settings.smart_home_scan_concurrency,
-    ))
+    )
 
     seen: set[str] = set()
     for host in candidates:
-        if host in seen:
+        if host == last_ip or host in seen:
             continue
         seen.add(host)
         authenticated = await authenticated_status(host, credentials)

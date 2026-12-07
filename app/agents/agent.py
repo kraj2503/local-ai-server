@@ -324,6 +324,9 @@ class HomeAIAgent:
                 "create_reminder",
                 "list_reminders",
                 "cancel_reminder",
+                "list_smart_home_devices",
+                "get_smart_home_status",
+                "control_smart_home_device",
             }
             for message in result["messages"]
         )
@@ -385,6 +388,9 @@ class HomeAIAgent:
                             "create_reminder",
                             "list_reminders",
                             "cancel_reminder",
+                            "list_smart_home_devices",
+                            "get_smart_home_status",
+                            "control_smart_home_device",
                         }:
                             self.tool_calls_executed = True
 
