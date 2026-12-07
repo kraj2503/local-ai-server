@@ -1,4 +1,4 @@
-"""LangChain tools for the registered, locally controlled smart-home devices."""
+"""LangChain tools for locally controlled smart-home devices."""
 
 from datetime import datetime, timezone
 from typing import Any
@@ -17,6 +17,18 @@ from app.smart_home.tuya_lan import (
 )
 
 
+_COLOR_HUES = {
+    "red": 0,
+    "orange": 30,
+    "yellow": 60,
+    "green": 120,
+    "cyan": 180,
+    "blue": 240,
+    "purple": 270,
+    "magenta": 300,
+}
+
+
 class DeviceIdInput(BaseModel):
     device_id: str = Field(
         description="The exact device_id returned by list_smart_home_devices.",
@@ -27,10 +39,13 @@ class DeviceIdInput(BaseModel):
 
 class ControlDeviceInput(DeviceIdInput):
     command: str = Field(
-        description="Supported commands: power or brightness."
+        description="Supported commands: power, brightness, or color."
     )
-    value: bool | int = Field(
-        description="Power requires true/false. Brightness requires an integer from 10 to 1000."
+    value: bool | int | str = Field(
+        description=(
+            "Power: true/false. Brightness: integer 10-1000. "
+            "Color: a named color such as red, green, blue, or purple."
+        )
     )
 
 
@@ -58,55 +73,82 @@ def _matches(actual: Any, expected: Any) -> bool:
     return actual == expected
 
 
+def _encode_color(name: str) -> tuple[int, str]:
+    """Encode a named hue as Tuya colour_data_v2 HHHHSSSSVVVV."""
+    hue = _COLOR_HUES.get(name.strip().casefold())
+    if hue is None:
+        raise SmartHomeError(
+            "Unsupported color. Choose red, orange, yellow, green, cyan, "
+            "blue, purple, or magenta."
+        )
+    # Tuya colour_data_v2 uses 0-360 hue and 0-1000 saturation/value.
+    encoded = f"{hue:04x}{1000:04x}{1000:04x}"
+    return hue, encoded
+
+
 def build_smart_home_tools(session, settings):
-    """Build tools bound to the request's DB session; never scan when listing."""
+    """Build request-scoped tools; discover and register the configured bulb."""
+
+    async def _ensure_registered_device():
+        credentials = load_credentials(settings.smart_home_credentials_file)
+        device = await session.get(SmartHomeDevice, credentials["device_id"])
+        ip, version, status, _ = await discover_device(
+            settings, last_ip=device.last_ip if device else None
+        )
+        now = datetime.now(timezone.utc)
+        if device is None:
+            device = SmartHomeDevice(
+                device_id=credentials["device_id"],
+                name=credentials["name"],
+                manufacturer="Wipro",
+                device_type="light",
+                protocol="tuya_lan",
+            )
+            session.add(device)
+        device.name = credentials["name"]
+        device.last_ip = ip
+        device.protocol_version = version
+        device.is_online = True
+        device.last_seen_at = now
+        await session.commit()
+        return device, credentials, status
 
     async def list_smart_home_devices() -> str:
-        result = await session.scalars(
-            select(SmartHomeDevice).order_by(SmartHomeDevice.created_at)
-        )
-        devices = result.all()
-        if not devices:
-            return (
-                "No smart-home devices are registered. Ask the user to run "
-                "Smart Home device discovery in the Home AI interface first."
+        try:
+            # The credentials file is the allow-listed device identity. On first
+            # use this discovers it; later calls authenticate its cached IP first.
+            await _ensure_registered_device()
+            result = await session.scalars(
+                select(SmartHomeDevice).order_by(SmartHomeDevice.created_at)
             )
-        return "\n".join(
-            (
-                f"device_id={item.device_id}; name={item.name}; "
-                f"type={item.device_type}; online={item.is_online}; "
-                f"cached_ip={item.last_ip or 'not set'}"
-            )
-            for item in devices
-        )
+            devices = result.all()
+            return "\n".join(
+                (
+                    f"device_id={item.device_id}; name={item.name}; "
+                    f"type={item.device_type}; online={item.is_online}; "
+                    f"cached_ip={item.last_ip or 'not set'}"
+                )
+                for item in devices
+            ) or "No smart-home devices are registered."
+        except SmartHomeError as exc:
+            await session.rollback()
+            return f"Could not discover/register the configured smart-home device: {exc}"
 
     async def _registered_device(device_id: str):
+        credentials = load_credentials(settings.smart_home_credentials_file)
+        if credentials["device_id"] != device_id:
+            raise SmartHomeError(
+                "The requested device does not match the configured local credentials."
+            )
         device = await session.get(SmartHomeDevice, device_id)
         if device is None:
-            raise SmartHomeError(
-                "That device is not registered. List registered devices first; "
-                "do not scan the LAN from a chat tool."
-            )
-        credentials = load_credentials(settings.smart_home_credentials_file)
-        if credentials["device_id"] != device.device_id:
-            raise SmartHomeError(
-                "The configured local credentials do not belong to that device."
-            )
+            device, credentials, _ = await _ensure_registered_device()
         return device, credentials
 
     async def _read_registered(device, credentials):
-        try:
-            if not device.last_ip:
-                raise SmartHomeError("No cached device address is available.")
-            status = await read_status(
-                device.last_ip, device.protocol_version or "3.3", credentials
-            )
-            ip = device.last_ip
-            version = device.protocol_version or "3.3"
-        except SmartHomeError:
-            ip, version, status, _ = await discover_device(
-                settings, last_ip=device.last_ip
-            )
+        ip, version, status, _ = await discover_device(
+            settings, last_ip=device.last_ip
+        )
         device.last_ip = ip
         device.protocol_version = version
         device.is_online = True
@@ -119,22 +161,21 @@ def build_smart_home_tools(session, settings):
             device, credentials = await _registered_device(device_id)
             status = await _read_registered(device, credentials)
             dps = status.get("dps", {})
-            power = dps.get("20")
-            brightness = dps.get("22")
             return (
-                f"{device.name} status: power={power}; brightness={brightness}; "
-                f"online=true; datapoints={dps}"
+                f"{device.name} status: power={dps.get('20')}; "
+                f"brightness={dps.get('22')}; mode={dps.get('21')}; "
+                f"color_data={dps.get('24')}; online=true; datapoints={dps}"
             )
         except SmartHomeError as exc:
             await session.rollback()
             return f"Could not read smart-home status: {exc}"
 
     async def control_smart_home_device(
-        device_id: str, command: str, value: bool | int
+        device_id: str, command: str, value: bool | int | str
     ) -> str:
         mapping = {"power": "20", "brightness": "22"}
-        if command not in mapping:
-            return "Unsupported command. Use power or brightness."
+        if command not in {*mapping, "color"}:
+            return "Unsupported command. Use power, brightness, or color."
         if command == "power" and not isinstance(value, bool):
             return "Invalid value: power must be true or false."
         if command == "brightness":
@@ -142,35 +183,39 @@ def build_smart_home_tools(session, settings):
                 return "Invalid value: brightness must be an integer."
             if not 10 <= value <= 1000:
                 return "Invalid value: brightness must be between 10 and 1000."
+        if command == "color" and not isinstance(value, str):
+            return "Invalid value: color must be a named color string."
 
         try:
             device, credentials = await _registered_device(device_id)
-            # Validate the cached endpoint before issuing the write. If stale,
-            # rediscovery updates the persisted endpoint exactly once.
-            try:
-                if not device.last_ip:
-                    raise SmartHomeError("No cached device address is available.")
-                await read_status(
-                    device.last_ip, device.protocol_version or "3.3", credentials
-                )
-                ip = device.last_ip
-                version = device.protocol_version or "3.3"
-            except SmartHomeError:
-                ip, version, _, _ = await discover_device(
-                    settings, last_ip=device.last_ip
-                )
-
-            await set_datapoint(
-                ip, version, credentials, mapping[command], value
+            ip, version, before, _ = await discover_device(
+                settings, last_ip=device.last_ip
             )
-            # A Tuya write acknowledgement is not proof that the bulb changed.
-            verified = await read_status(ip, version, credentials)
-            actual = _status_value(verified, mapping[command])
-            if not _matches(actual, value):
-                raise SmartHomeError(
-                    f"The device did not confirm {command}={value}; "
-                    f"reported value was {actual!r}."
-                )
+
+            if command == "color":
+                _, color_data = _encode_color(value)
+                # DP21 selects colour mode; DP24 is HSV colour_data_v2.
+                await set_datapoint(ip, version, credentials, "21", 1)
+                await set_datapoint(ip, version, credentials, "24", color_data)
+                verified = await read_status(ip, version, credentials)
+                mode = _status_value(verified, "21")
+                actual_color = _status_value(verified, "24")
+                if not _matches(mode, 1) or str(actual_color).casefold() != color_data:
+                    raise SmartHomeError(
+                        "The bulb did not confirm the requested colour mode/data "
+                        f"(mode={mode!r}, color_data={actual_color!r})."
+                    )
+                actual = value.strip().casefold()
+            else:
+                datapoint = mapping[command]
+                await set_datapoint(ip, version, credentials, datapoint, value)
+                verified = await read_status(ip, version, credentials)
+                actual = _status_value(verified, datapoint)
+                if not _matches(actual, value):
+                    raise SmartHomeError(
+                        f"The device did not confirm {command}={value}; "
+                        f"reported value was {actual!r}."
+                    )
 
             device.last_ip = ip
             device.protocol_version = version
@@ -189,16 +234,16 @@ def build_smart_home_tools(session, settings):
         StructuredTool.from_function(
             name="list_smart_home_devices",
             description=(
-                "List devices already registered in Home AI. This tool does not "
-                "scan the network. Use it to obtain the exact device_id."
+                "Discover and list the locally configured Wipro Tuya LAN light. "
+                "Automatically register it in Home AI if it is not registered."
             ),
             coroutine=list_smart_home_devices,
         ),
         StructuredTool.from_function(
             name="get_smart_home_status",
             description=(
-                "Read the current status of a registered smart-home device. "
-                "Use the exact device_id from list_smart_home_devices."
+                "Read current power, brightness, mode, and colour status of the "
+                "configured Wipro Tuya LAN light. Use its exact device_id."
             ),
             coroutine=get_smart_home_status,
             args_schema=DeviceIdInput,
@@ -206,10 +251,11 @@ def build_smart_home_tools(session, settings):
         StructuredTool.from_function(
             name="control_smart_home_device",
             description=(
-                "Control a registered Wipro Tuya LAN light. Supports power "
-                "(boolean) and brightness (integer 10-1000). Always use the "
-                "exact device_id from list_smart_home_devices. The tool reads "
-                "status after writing and reports success only when verified."
+                "Control the configured Wipro Tuya LAN light. Supports power "
+                "(boolean), brightness (integer 10-1000), and named colour "
+                "(red, orange, yellow, green, cyan, blue, purple, magenta). "
+                "The tool reads status after writing and reports success only "
+                "when the requested state is confirmed."
             ),
             coroutine=control_smart_home_device,
             args_schema=ControlDeviceInput,
