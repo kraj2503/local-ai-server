@@ -25,7 +25,9 @@ class SmartHomeError(RuntimeError):
     pass
 
 
-def load_credentials(path: Path) -> dict[str, str]:
+def load_credentials(path: Path | None) -> dict[str, str]:
+    if path is None:
+        raise SmartHomeError("SMART_HOME_CREDENTIALS_FILE is not configured.")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
