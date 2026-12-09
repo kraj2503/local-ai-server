@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.core.config import Settings, get_settings
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
-from app.db.models.job_research import CompanySource, JobSourceBlocklist, RecruiterContact
+from app.db.models.job_research import CompanySource, JobSourceBlocklist, JobSourceHealth, RecruiterContact
 from app.job_assistant.ats import ATSFetchError, ats_api_hostname, fetch_public_ats_posting, looks_like_search_or_category_url
 from app.job_assistant.extraction import detect_expired_marker, extract_job_fields, normalize_company_name
 from app.job_assistant.discovery_history import classify_discovery_status
@@ -26,7 +26,7 @@ from app.job_assistant.matching import calculate_job_match
 from app.job_assistant.normalization import canonicalize_url
 from app.job_assistant.query_planner import build_job_search_queries
 from app.job_assistant.sources import extract_funded_company, fetch_public_job_feeds
-from app.job_assistant.source_health import cooldown_remaining, mark_source_failure, mark_source_success
+from app.job_assistant.source_health import cooldown_remaining, is_persistable_source_failure, mark_source_failure, mark_source_success
 from app.providers.ollama import OllamaProvider
 from app.schemas.career_profile import CareerProfileData
 
@@ -68,12 +68,65 @@ class JobDiscoveryService:
         self._attempted_urls: set[str] = set()
         self._blocked_domains: set[str] = set()
         self._blocklist_lock = asyncio.Lock()
+        self._persisted_cooldowns: dict[str, datetime] = {}
 
     async def _load_blocked_domains(self) -> set[str]:
         """Load exact denied hostnames once at the start of a discovery run."""
         result = await self.session.execute(select(JobSourceBlocklist.domain))
         self._blocked_domains = {str(domain).casefold() for domain in result.scalars().all()}
         return self._blocked_domains
+
+    async def _load_persisted_cooldowns(self) -> None:
+        """Restore active host cooldowns before starting concurrent fetch workers."""
+        now = datetime.now(timezone.utc)
+        result = await self.session.execute(
+            select(JobSourceHealth.domain, JobSourceHealth.cooldown_until).where(
+                JobSourceHealth.cooldown_until > now
+            )
+        )
+        self._persisted_cooldowns = {
+            str(domain).casefold(): until
+            for domain, until in result.all()
+            if until is not None
+        }
+
+    async def _record_source_health(
+        self,
+        domain: str,
+        *,
+        failure_category: str | None = None,
+        detail: str = "",
+    ) -> None:
+        """Persist one completed fetch outcome; called sequentially by the run loop."""
+        host = (domain or "").strip().rstrip(".").casefold()
+        if not host or len(host) > 253:
+            return
+        if failure_category is not None and not is_persistable_source_failure(failure_category):
+            return
+        now = datetime.now(timezone.utc)
+        result = await self.session.execute(
+            select(JobSourceHealth).where(JobSourceHealth.domain == host)
+        )
+        health = result.scalar_one_or_none()
+        if health is None:
+            health = JobSourceHealth(domain=host)
+            self.session.add(health)
+        if failure_category is not None:
+            health.failure_count = (health.failure_count or 0) + 1
+            health.consecutive_failure_count = (health.consecutive_failure_count or 0) + 1
+            health.last_failure_category = failure_category[:80]
+            health.last_failure_detail = (detail or failure_category)[:1000]
+            health.last_failure_at = now
+            remaining = cooldown_remaining(host, now=now)
+            health.cooldown_until = now + timedelta(seconds=remaining) if remaining > 0 else None
+            if health.cooldown_until is not None:
+                self._persisted_cooldowns[host] = health.cooldown_until
+        else:
+            health.consecutive_failure_count = 0
+            health.last_success_at = now
+            health.cooldown_until = None
+            self._persisted_cooldowns.pop(host, None)
+        await self.session.flush()
 
     async def _record_access_denial(
         self, domain: str, status_code: int, url: str, reason: str,
@@ -232,6 +285,9 @@ class JobDiscoveryService:
 
         if host in self._failed_domains:
             return item, None, "domain_skipped_after_previous_failure"
+        persisted_until = self._persisted_cooldowns.get(host)
+        if persisted_until is not None and persisted_until > datetime.now(timezone.utc):
+            return item, None, "domain_in_cooldown"
         if cooldown_remaining(host) > 0:
             return item, None, "domain_in_cooldown"
 
@@ -241,6 +297,9 @@ class JobDiscoveryService:
                 return item, None, "domain_blocklisted"
             if api_host and api_host in getattr(self, "_blocked_domains", set()):
                 return item, None, "ats_api_domain_blocklisted"
+            persisted_until = self._persisted_cooldowns.get(host)
+            if persisted_until is not None and persisted_until > datetime.now(timezone.utc):
+                return item, None, "domain_in_cooldown"
             if host in self._failed_domains or cooldown_remaining(host) > 0:
                 return item, None, "domain_skipped_after_previous_failure"
             async with semaphore:
@@ -745,6 +804,7 @@ class JobDiscoveryService:
         self._attempted_urls.clear()
         self._blocked_domains.clear()
         self._blocklist_lock = asyncio.Lock()
+        self._persisted_cooldowns.clear()
         run = JobDiscoveryRun(trigger=trigger, status="running", queries=[])
         self.session.add(run)
         await self.session.commit()
@@ -763,6 +823,7 @@ class JobDiscoveryService:
                 raise CareerProfileRequiredError("Save your verified career profile before running job discovery.")
             profile = CareerProfileData.model_validate(profile_row.profile_data)
             await self._load_blocked_domains()
+            await self._load_persisted_cooldowns()
             if not (profile.preferences.preferred_titles or profile.professional_headline or profile.skills):
                 raise CareerProfileRequiredError("Add preferred job titles, a professional headline or skills before searching.")
 
@@ -836,6 +897,18 @@ class JobDiscoveryService:
                     errors.append(f"Fetch worker failed: {type(result).__name__}.")
                     continue
                 item, payload, fetch_error = result
+                try:
+                    host = (urlsplit(str(item.get("url") or "")).hostname or "").casefold()
+                except ValueError:
+                    host = ""
+                if fetch_error and is_persistable_source_failure(fetch_error):
+                    await self._record_source_health(
+                        host,
+                        failure_category=fetch_error.split(":", 1)[0],
+                        detail=fetch_error,
+                    )
+                elif payload and not payload.startswith("Web fetch failed:"):
+                    await self._record_source_health(host)
                 if fetch_error:
                     if fetch_error == "http_404_not_found":
                         await self._mark_existing_listing_unavailable(

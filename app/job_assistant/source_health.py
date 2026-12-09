@@ -9,6 +9,22 @@ from email.utils import parsedate_to_datetime
 _SOURCE_COOLDOWNS: dict[str, datetime] = {}
 _SOURCE_FAILURE_COUNTS: dict[str, int] = {}
 
+_NON_HOST_FAILURES = {
+    "http_404_not_found",
+    "invalid_url",
+    "duplicate_url_skipped",
+    "domain_skipped_after_previous_failure",
+    "domain_in_cooldown",
+    "domain_blocklisted",
+    "ats_api_domain_blocklisted",
+    "unsupported_content_type",
+}
+
+
+def is_persistable_source_failure(category: str) -> bool:
+    """Return whether a result represents a host-level failure worth retaining."""
+    return category.split(":", 1)[0] not in _NON_HOST_FAILURES
+
 
 def cooldown_remaining(domain: str, *, now: datetime | None = None) -> float:
     current = now or datetime.now(timezone.utc)

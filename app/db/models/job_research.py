@@ -65,3 +65,24 @@ class JobSourceBlocklist(Base):
     occurrence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class JobSourceHealth(Base):
+    """Persistent host-level fetch health and bounded cooldown state."""
+
+    __tablename__ = "job_source_health"
+    __table_args__ = (
+        Index("ix_job_source_health_cooldown_until", "cooldown_until"),
+    )
+
+    domain: Mapped[str] = mapped_column(String(253), primary_key=True)
+    failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    consecutive_failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    last_failure_category: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    last_failure_detail: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

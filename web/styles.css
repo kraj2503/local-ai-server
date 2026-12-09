@@ -1665,3 +1665,115 @@ button:disabled {
   .job-opening-header { flex-direction: row; }
   .job-opening-card { padding: 10px; }
 }
+
+
+/* Smart Home */
+.smart-home-actions,
+.smart-home-device-heading,
+.smart-home-control-heading,
+.smart-home-range-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.smart-home-message {
+  min-height: 22px;
+  margin: 12px 0;
+  font-size: 12px;
+}
+.smart-home-panel {
+  display: grid;
+  gap: 14px;
+}
+.smart-home-device-heading,
+.smart-home-control-card {
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.smart-home-device-heading h2,
+.smart-home-control-heading h2 {
+  margin: 4px 0;
+  font-size: 17px;
+}
+.smart-home-power {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.smart-home-power input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+.smart-home-control-heading {
+  margin-bottom: 14px;
+}
+.smart-home-control-heading output,
+.smart-home-colour-value {
+  color: var(--accent);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.smart-home-control-card input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.smart-home-range-labels {
+  color: var(--muted);
+  font-size: 10px;
+  margin: 4px 0 12px;
+}
+.smart-home-colour-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 320px) minmax(190px, 1fr);
+  align-items: center;
+  gap: 24px;
+}
+#smartHomeColourWheel {
+  display: block;
+  width: min(100%, 300px);
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  touch-action: none;
+  cursor: crosshair;
+}
+.smart-home-colour-controls {
+  display: grid;
+  gap: 10px;
+}
+.smart-home-colour-controls label {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.smart-home-colour-preview {
+  width: 100%;
+  height: 42px;
+  border: 1px solid #ffffff55;
+  border-radius: 9px;
+  background: #ff0000;
+}
+@media (max-width: 650px) {
+  .smart-home-colour-layout {
+    grid-template-columns: 1fr;
+  }
+  #smartHomeColourWheel {
+    width: min(100%, 280px);
+    margin: 0 auto;
+  }
+  .smart-home-actions {
+    width: 100%;
+  }
+  .smart-home-actions button {
+    flex: 1;
+  }
+}

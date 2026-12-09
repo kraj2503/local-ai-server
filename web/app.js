@@ -29,6 +29,10 @@ let jobOpeningsPage = 1;
 let jobOpeningsPageSize = 10;
 let jobOpeningsTotal = 0;
 let jobOpeningsRequestSequence = 0;
+let smartHomeDevice = null;
+let smartHomeHue = 0;
+let smartHomeSaturation = 1;
+let smartHomeColourBrightness = 1;
 
 let defaultGenerationSettings = {
   model: null,
@@ -335,6 +339,7 @@ function switchView(view) {
   $("chatView").classList.toggle("hidden", view !== "chat");
   $("inboxView").classList.toggle("hidden", view !== "inbox");
   $("jobsView").classList.toggle("hidden", view !== "jobs");
+  $("smartHomeView").classList.toggle("hidden", view !== "smart-home");
 
   document.querySelectorAll(".nav-button").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === view);
@@ -348,9 +353,222 @@ document.querySelectorAll(".nav-button").forEach((button) => {
     if (view === "jobs" && !careerProfileLoaded) {
       await loadCareerProfile();
     }
+    if (view === "smart-home") {
+      await loadSmartHomeDevices();
+    }
   });
 });
 
+
+
+// ---------------------------------------------------------------------------
+// Smart Home · local Tuya bulb controls
+// ---------------------------------------------------------------------------
+
+function hsvToRgb(h, s, v) {
+  const c = v * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = v - c;
+  let rgb;
+  if (h < 60) rgb = [c, x, 0];
+  else if (h < 120) rgb = [x, c, 0];
+  else if (h < 180) rgb = [0, c, x];
+  else if (h < 240) rgb = [0, x, c];
+  else if (h < 300) rgb = [x, 0, c];
+  else rgb = [c, 0, x];
+  return rgb.map((value) => Math.round((value + m) * 255));
+}
+
+function drawSmartHomeColourWheel() {
+  const canvas = $("smartHomeColourWheel");
+  if (!canvas) return;
+  const context = canvas.getContext("2d");
+  const { width, height } = canvas;
+  const image = context.createImageData(width, height);
+  const radius = Math.min(width, height) / 2 - 2;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const dx = x + 0.5 - width / 2;
+      const dy = y + 0.5 - height / 2;
+      const distance = Math.sqrt(dx * dx + dy * dy);
+      const offset = (y * width + x) * 4;
+      if (distance <= radius) {
+        const hue = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360;
+        const saturation = Math.min(1, distance / radius);
+        const rgb = hsvToRgb(hue, saturation, 1);
+        image.data[offset] = rgb[0];
+        image.data[offset + 1] = rgb[1];
+        image.data[offset + 2] = rgb[2];
+        image.data[offset + 3] = 255;
+      }
+    }
+  }
+  context.putImageData(image, 0, 0);
+  const angle = smartHomeHue * Math.PI / 180;
+  const markerRadius = radius * smartHomeSaturation;
+  const markerX = width / 2 + Math.cos(angle) * markerRadius;
+  const markerY = height / 2 + Math.sin(angle) * markerRadius;
+  context.beginPath();
+  context.arc(markerX, markerY, 7, 0, Math.PI * 2);
+  context.strokeStyle = "#ffffff";
+  context.lineWidth = 3;
+  context.stroke();
+  context.beginPath();
+  context.arc(markerX, markerY, 9, 0, Math.PI * 2);
+  context.strokeStyle = "#111827";
+  context.lineWidth = 1;
+  context.stroke();
+  updateSmartHomeColourPreview();
+}
+
+function updateSmartHomeColourPreview() {
+  const rgb = hsvToRgb(smartHomeHue, smartHomeSaturation, smartHomeColourBrightness);
+  const hex = `#${rgb.map((part) => part.toString(16).padStart(2, "0")).join("")}`.toUpperCase();
+  $("selectedColourHex").textContent = hex;
+  $("smartHomeColourPreview").style.background = hex;
+  $("colourSaturationValue").textContent = `${Math.round(smartHomeSaturation * 100)}%`;
+  $("colourBrightnessValue").textContent = `${Math.round(smartHomeColourBrightness * 100)}%`;
+}
+
+function selectSmartHomeWheelPoint(event) {
+  const canvas = $("smartHomeColourWheel");
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const x = (event.clientX - rect.left) * scaleX - canvas.width / 2;
+  const y = (event.clientY - rect.top) * scaleY - canvas.height / 2;
+  const radius = Math.min(canvas.width, canvas.height) / 2 - 2;
+  const distance = Math.min(radius, Math.sqrt(x * x + y * y));
+  smartHomeHue = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  smartHomeSaturation = distance / radius;
+  $("colourSaturation").value = String(Math.round(smartHomeSaturation * 100));
+  drawSmartHomeColourWheel();
+}
+
+function setSmartHomeMessage(message, isError = false) {
+  const element = $("smartHomeMessage");
+  element.textContent = message;
+  element.classList.toggle("error", isError);
+}
+
+function updateSmartHomeStatus(status) {
+  const dps = status?.dps || {};
+  if (typeof dps["20"] === "boolean") $("smartHomePower").checked = dps["20"];
+  if (Number.isFinite(Number(dps["22"]))) {
+    const brightness = Math.max(10, Math.min(1000, Number(dps["22"])));
+    $("whiteBrightness").value = String(brightness);
+    $("whiteBrightnessValue").textContent = `${Math.round(brightness / 10)}%`;
+  }
+}
+
+async function loadSmartHomeDevices() {
+  try {
+    const result = await api("/smart-home/devices");
+    const devices = result?.devices || [];
+    if (!devices.length) {
+      $("smartHomeDevicePanel").classList.add("hidden");
+      setSmartHomeMessage("No Smart Home device registered yet. Select Discover device to find your bulb.");
+      return;
+    }
+    smartHomeDevice = devices[0];
+    $("smartHomeDevicePanel").classList.remove("hidden");
+    $("smartHomeDeviceName").textContent = smartHomeDevice.name || "Wipro Smart Bulb";
+    $("smartHomeDeviceMeta").textContent = `${smartHomeDevice.is_online ? "Online" : "Last known"} · ${smartHomeDevice.ip_address || "IP unknown"}`;
+    setSmartHomeMessage("Device registered. Reading its current state…");
+    await refreshSmartHomeStatus();
+  } catch (error) {
+    setSmartHomeMessage(error.message, true);
+  }
+}
+
+async function refreshSmartHomeStatus() {
+  if (!smartHomeDevice?.device_id) return loadSmartHomeDevices();
+  try {
+    const result = await api(`/smart-home/devices/${encodeURIComponent(smartHomeDevice.device_id)}/status`);
+    smartHomeDevice = result.device || smartHomeDevice;
+    updateSmartHomeStatus(result.status);
+    $("smartHomeDeviceMeta").textContent = `Online · ${smartHomeDevice.ip_address || "local network"}`;
+    setSmartHomeMessage("Status received from the bulb.");
+  } catch (error) {
+    setSmartHomeMessage(error.message, true);
+  }
+}
+
+async function discoverSmartHomeDevice() {
+  const button = $("discoverSmartHomeButton");
+  button.disabled = true;
+  setSmartHomeMessage("Searching the local network for your Wipro bulb…");
+  try {
+    const result = await api("/smart-home/discover", { method: "POST" });
+    smartHomeDevice = result.device;
+    $("smartHomeDevicePanel").classList.remove("hidden");
+    $("smartHomeDeviceName").textContent = smartHomeDevice.name || "Wipro Smart Bulb";
+    $("smartHomeDeviceMeta").textContent = `Online · ${smartHomeDevice.ip_address}`;
+    updateSmartHomeStatus(result.status);
+    setSmartHomeMessage("Bulb discovered and authenticated.");
+  } catch (error) {
+    setSmartHomeMessage(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function sendSmartHomeCommand(command, value) {
+  if (!smartHomeDevice?.device_id) {
+    setSmartHomeMessage("Discover the bulb before sending commands.", true);
+    return;
+  }
+  setSmartHomeMessage(`Sending ${command} command…`);
+  try {
+    const result = await api(`/smart-home/devices/${encodeURIComponent(smartHomeDevice.device_id)}/commands`, {
+      method: "POST",
+      body: JSON.stringify({ command, value }),
+    });
+    if (result.device_status) {
+      updateSmartHomeStatus(result.device_status);
+      setSmartHomeMessage(`${command[0].toUpperCase()}${command.slice(1)} command sent. Authenticated status was read back.`);
+    } else {
+      setSmartHomeMessage(`${command[0].toUpperCase()}${command.slice(1)} command sent, but the bulb did not provide a status readback${result.readback_error ? `: ${result.readback_error}` : "."}`);
+    }
+  } catch (error) {
+    setSmartHomeMessage(error.message, true);
+  }
+}
+
+$("discoverSmartHomeButton").addEventListener("click", discoverSmartHomeDevice);
+$("refreshSmartHomeButton").addEventListener("click", refreshSmartHomeStatus);
+$("smartHomePower").addEventListener("change", (event) => {
+  sendSmartHomeCommand("power", event.target.checked);
+});
+$("whiteBrightness").addEventListener("input", (event) => {
+  $("whiteBrightnessValue").textContent = `${Math.round(Number(event.target.value) / 10)}%`;
+});
+$("applyWhiteBrightnessButton").addEventListener("click", () => {
+  sendSmartHomeCommand("brightness", Number($("whiteBrightness").value));
+});
+$("colourSaturation").addEventListener("input", (event) => {
+  smartHomeSaturation = Number(event.target.value) / 100;
+  drawSmartHomeColourWheel();
+});
+$("colourBrightness").addEventListener("input", (event) => {
+  smartHomeColourBrightness = Number(event.target.value) / 100;
+  updateSmartHomeColourPreview();
+});
+$("smartHomeColourWheel").addEventListener("pointerdown", (event) => {
+  $("smartHomeColourWheel").setPointerCapture(event.pointerId);
+  selectSmartHomeWheelPoint(event);
+});
+$("smartHomeColourWheel").addEventListener("pointermove", (event) => {
+  if (event.buttons === 1) selectSmartHomeWheelPoint(event);
+});
+$("applyColourButton").addEventListener("click", () => {
+  const hue = Math.round(smartHomeHue);
+  const saturation = Math.round(smartHomeSaturation * 1000);
+  const value = Math.round(smartHomeColourBrightness * 1000);
+  const toHex4 = (number) => number.toString(16).padStart(4, "0");
+  sendSmartHomeCommand("color", `${toHex4(hue)}${toHex4(saturation)}${toHex4(value)}`);
+});
+drawSmartHomeColourWheel();
 
 // ---------------------------------------------------------------------------
 // Career profile / Job Assistant

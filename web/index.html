@@ -85,6 +85,14 @@
 
         <button
           class="nav-button"
+          data-view="smart-home"
+          type="button"
+        >
+          <span>⌁</span> Smart Home
+        </button>
+
+        <button
+          class="nav-button"
           data-view="inbox"
           type="button"
         >
@@ -473,6 +481,65 @@
             <div id="jobDiscoveryRuns" class="job-discovery-runs"><div class="empty-state">No discovery runs yet.</div></div>
           </details>
         </section>
+      </section>
+
+      <!-- Smart Home -->
+      <section id="smartHomeView" class="hidden">
+        <header class="welcome">
+          <div>
+            <div class="eyebrow">LOCAL DEVICE CONTROL</div>
+            <h1>Smart Home</h1>
+            <p class="muted">Control your Wipro smart bulb over your local network.</p>
+          </div>
+          <div class="smart-home-actions">
+            <button id="discoverSmartHomeButton" class="secondary-button" type="button">Discover device</button>
+            <button id="refreshSmartHomeButton" class="secondary-button" type="button">Refresh status</button>
+          </div>
+        </header>
+
+        <div id="smartHomeMessage" class="smart-home-message muted" role="status">Loading devices…</div>
+        <div id="smartHomeDevicePanel" class="smart-home-panel hidden">
+          <div class="smart-home-device-heading">
+            <div>
+              <div class="eyebrow">CONNECTED DEVICE</div>
+              <h2 id="smartHomeDeviceName">Wipro Smart Bulb</h2>
+              <span id="smartHomeDeviceMeta" class="muted small"></span>
+            </div>
+            <label class="smart-home-power">
+              <input id="smartHomePower" type="checkbox">
+              <span>Power</span>
+            </label>
+          </div>
+
+          <section class="smart-home-control-card">
+            <div class="smart-home-control-heading">
+              <div><div class="eyebrow">WHITE MODE</div><h2>Brightness</h2></div>
+              <output id="whiteBrightnessValue" for="whiteBrightness">100%</output>
+            </div>
+            <input id="whiteBrightness" type="range" min="10" max="1000" step="1" value="1000">
+            <div class="smart-home-range-labels"><span>1%</span><span>100%</span></div>
+            <button id="applyWhiteBrightnessButton" class="secondary-button" type="button">Apply brightness</button>
+          </section>
+
+          <section class="smart-home-control-card">
+            <div class="smart-home-control-heading">
+              <div><div class="eyebrow">COLOUR MODE</div><h2>Colour picker</h2></div>
+              <span id="selectedColourHex" class="smart-home-colour-value">#FF0000</span>
+            </div>
+            <div class="smart-home-colour-layout">
+              <canvas id="smartHomeColourWheel" width="300" height="300" aria-label="Colour wheel. Select a hue and saturation."></canvas>
+              <div class="smart-home-colour-controls">
+                <div class="smart-home-colour-preview" id="smartHomeColourPreview"></div>
+                <label for="colourSaturation">Saturation <output id="colourSaturationValue">100%</output></label>
+                <input id="colourSaturation" type="range" min="0" max="100" value="100">
+                <label for="colourBrightness">Colour brightness <output id="colourBrightnessValue">100%</output></label>
+                <input id="colourBrightness" type="range" min="1" max="100" value="100">
+                <button id="applyColourButton" class="primary-button" type="button">Apply colour</button>
+              </div>
+            </div>
+            <p class="muted tiny">Colour control uses the Wipro bulb's Tuya colour datapoints. Confirm the result on the physical bulb the first time you use it.</p>
+          </section>
+        </div>
       </section>
 
       <!-- Inbox -->
