@@ -30,6 +30,9 @@ let jobOpeningsPageSize = 10;
 let jobOpeningsTotal = 0;
 let jobOpeningsRequestSequence = 0;
 let smartHomeDevice = null;
+let smartHomeStatusInFlight = false;
+let smartHomeCommandInFlight = false;
+let smartHomeDiscoverInFlight = false;
 let smartHomeHue = 0;
 let smartHomeSaturation = 1;
 let smartHomeColourBrightness = 1;
@@ -482,7 +485,11 @@ async function loadSmartHomeDevices() {
 }
 
 async function refreshSmartHomeStatus() {
+  if (smartHomeStatusInFlight || smartHomeCommandInFlight || smartHomeDiscoverInFlight) return;
   if (!smartHomeDevice?.device_id) return loadSmartHomeDevices();
+  smartHomeStatusInFlight = true;
+  const button = $("refreshSmartHomeButton");
+  button.disabled = true;
   try {
     const result = await api(`/smart-home/devices/${encodeURIComponent(smartHomeDevice.device_id)}/status`);
     smartHomeDevice = result.device || smartHomeDevice;
@@ -491,12 +498,18 @@ async function refreshSmartHomeStatus() {
     setSmartHomeMessage("Status received from the bulb.");
   } catch (error) {
     setSmartHomeMessage(error.message, true);
+  } finally {
+    smartHomeStatusInFlight = false;
+    button.disabled = false;
   }
 }
 
 async function discoverSmartHomeDevice() {
+  if (smartHomeStatusInFlight || smartHomeCommandInFlight || smartHomeDiscoverInFlight) return;
+  smartHomeDiscoverInFlight = true;
   const button = $("discoverSmartHomeButton");
   button.disabled = true;
+  $("refreshSmartHomeButton").disabled = true;
   setSmartHomeMessage("Searching the local network for your Wipro bulb…");
   try {
     const result = await api("/smart-home/discover", { method: "POST" });
@@ -509,15 +522,28 @@ async function discoverSmartHomeDevice() {
   } catch (error) {
     setSmartHomeMessage(error.message, true);
   } finally {
+    smartHomeDiscoverInFlight = false;
     button.disabled = false;
+    $("refreshSmartHomeButton").disabled = false;
   }
 }
 
 async function sendSmartHomeCommand(command, value) {
+  if (smartHomeStatusInFlight || smartHomeCommandInFlight || smartHomeDiscoverInFlight) return;
   if (!smartHomeDevice?.device_id) {
     setSmartHomeMessage("Discover the bulb before sending commands.", true);
     return;
   }
+  smartHomeCommandInFlight = true;
+  const controls = [
+    "smartHomePower",
+    "whiteBrightness",
+    "applyWhiteBrightnessButton",
+    "applyColourButton",
+    "refreshSmartHomeButton",
+    "discoverSmartHomeButton",
+  ];
+  controls.forEach((id) => { $(id).disabled = true; });
   setSmartHomeMessage(`Sending ${command} command…`);
   try {
     const result = await api(`/smart-home/devices/${encodeURIComponent(smartHomeDevice.device_id)}/commands`, {
@@ -532,6 +558,9 @@ async function sendSmartHomeCommand(command, value) {
     }
   } catch (error) {
     setSmartHomeMessage(error.message, true);
+  } finally {
+    smartHomeCommandInFlight = false;
+    controls.forEach((id) => { $(id).disabled = false; });
   }
 }
 

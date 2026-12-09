@@ -94,8 +94,11 @@ async def discover(
     try:
         credentials = load_credentials(settings.smart_home_credentials_file)
         previous = await session.get(SmartHomeDevice, credentials["device_id"])
+        previous_ip = previous.last_ip if previous else None
+        # Release the pooled connection before LAN discovery/authentication.
+        await session.close()
         ip, version, status, credentials = await discover_device(
-            settings, last_ip=previous.last_ip if previous else None
+            settings, last_ip=previous_ip
         )
         device = await _get_or_create_registry_entry(
             session, credentials["device_id"], credentials["name"],
@@ -115,29 +118,31 @@ async def device_status(
     device = await session.get(SmartHomeDevice, device_id)
     if device is None:
         raise HTTPException(status_code=404, detail="Device not registered.")
+
+    # Copy primitive values before closing the session; ORM instances may be
+    # detached after close. Routine status checks never initiate subnet scans.
+    ip = device.last_ip or ""
+    version = device.protocol_version or "3.3"
+    await session.close()
+
     try:
         credentials = load_credentials(settings.smart_home_credentials_file)
-        # Cached address is validated with authenticated status. If stale,
-        # rediscover by identity and update the registry.
-        try:
-            status = await read_status(
-                device.last_ip or "", device.protocol_version or "3.3",
-                credentials,
-            )
-            ip, version = device.last_ip, device.protocol_version or "3.3"
-        except SmartHomeError:
-            ip, version, status, credentials = await discover_device(
-                settings, last_ip=device.last_ip
-            )
-        device.last_ip = ip
-        device.protocol_version = version
-        device.is_online = True
-        device.last_seen_at = datetime.now(timezone.utc)
-        await session.commit()
+        status = await read_status(ip, version, credentials)
     except SmartHomeError as exc:
-        device.is_online = False
-        await session.commit()
+        device = await session.get(SmartHomeDevice, device_id)
+        if device is not None:
+            device.is_online = False
+            await session.commit()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    device = await session.get(SmartHomeDevice, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not registered.")
+    device.last_ip = ip
+    device.protocol_version = version
+    device.is_online = True
+    device.last_seen_at = datetime.now(timezone.utc)
+    await session.commit()
     return {"device": _device_payload(device), "status": status}
 
 
@@ -153,10 +158,8 @@ async def command_device(
     device = await session.get(SmartHomeDevice, device_id)
     if device is None:
         raise HTTPException(status_code=404, detail="Device not registered.")
-    # Wipro NS9400 datapoints: power (20), work mode (21), white
-    # brightness (22), and colour_data_v2 (24). Colour mode/data are based
-    # on the device's observed Tuya datapoint contract and must be confirmed
-    # against the physical bulb before relying on them.
+
+    # Validate before releasing the DB connection or contacting the bulb.
     mapping = {"power": "20", "brightness": "22"}
     if payload.command not in {*mapping, "color"}:
         raise HTTPException(status_code=422, detail="Unsupported command.")
@@ -173,52 +176,44 @@ async def command_device(
                 status_code=422,
                 detail="Colour requires a 12-character Tuya HSV hex value.",
             )
+
+    ip = device.last_ip or ""
+    version = device.protocol_version or "3.3"
+    await session.close()
+
     try:
         credentials = load_credentials(settings.smart_home_credentials_file)
-        ip = device.last_ip or ""
-        version = device.protocol_version or "3.3"
-        try:
-            if payload.command == "color":
-                # Tuya colour mode must be selected before colour_data_v2.
-                await set_datapoint(ip, version, credentials, "21", 1)
-                response = await set_datapoint(
-                    ip, version, credentials, "24", payload.value.upper()
-                )
-            else:
-                response = await set_datapoint(
-                    ip, version, credentials, mapping[payload.command], payload.value,
-                )
-        except SmartHomeError:
-            ip, version, _, credentials = await discover_device(
-                settings, last_ip=device.last_ip
+        if payload.command == "color":
+            # Tuya colour mode must be selected before colour_data_v2.
+            await set_datapoint(ip, version, credentials, "21", 1)
+            response = await set_datapoint(
+                ip, version, credentials, "24", payload.value.upper()
             )
-            device.last_ip = ip
-            device.protocol_version = version
-            if payload.command == "color":
-                await set_datapoint(ip, version, credentials, "21", 1)
-                response = await set_datapoint(
-                    ip, version, credentials, "24", payload.value.upper()
-                )
-            else:
-                response = await set_datapoint(
-                    ip, version, credentials, mapping[payload.command], payload.value,
-                )
-        # Return an authenticated status snapshot when available. A status
-        # read failure must not turn an accepted write into a false command
-        # failure; report the missing readback separately.
+        else:
+            response = await set_datapoint(
+                ip, version, credentials, mapping[payload.command], payload.value,
+            )
+
+        # A successful write remains successful if its optional readback fails.
         try:
             status = await read_status(ip, version, credentials)
             readback_error = None
         except SmartHomeError as exc:
             status = None
             readback_error = str(exc)
-        device.is_online = True
-        device.last_seen_at = datetime.now(timezone.utc)
-        await session.commit()
     except SmartHomeError as exc:
-        device.is_online = False
-        await session.commit()
+        device = await session.get(SmartHomeDevice, device_id)
+        if device is not None:
+            device.is_online = False
+            await session.commit()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    device = await session.get(SmartHomeDevice, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not registered.")
+    device.is_online = True
+    device.last_seen_at = datetime.now(timezone.utc)
+    await session.commit()
     return {
         "status": "command_sent",
         "response": response,
