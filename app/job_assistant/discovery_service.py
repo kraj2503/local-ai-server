@@ -19,7 +19,7 @@ from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
 from app.db.models.job_research import CompanySource, JobSourceBlocklist, RecruiterContact
 from app.job_assistant.ats import ATSFetchError, ats_api_hostname, fetch_public_ats_posting, looks_like_search_or_category_url
-from app.job_assistant.extraction import extract_job_fields, normalize_company_name
+from app.job_assistant.extraction import detect_expired_marker, extract_job_fields, normalize_company_name
 from app.job_assistant.discovery_history import classify_discovery_status
 from app.job_assistant.llm_extraction import extract_with_local_ollama_detailed
 from app.job_assistant.matching import calculate_job_match
@@ -309,6 +309,40 @@ class JobDiscoveryService:
             return item, payload, f"fetch_error:{detail[:120]}"
         mark_source_success(host)
         return item, payload, None
+
+    async def _mark_existing_listing_unavailable(
+        self,
+        raw_url: str,
+        *,
+        verification_status: str,
+        evidence: str,
+    ) -> bool:
+        """Deactivate a saved vacancy only when its own URL gives explicit closure evidence."""
+        try:
+            canonical_url = canonicalize_url(raw_url)
+        except (TypeError, ValueError):
+            return False
+        result = await self.session.execute(
+            select(JobListing)
+            .where(JobListing.canonical_url == canonical_url)
+            .with_for_update()
+        )
+        listing = result.scalar_one_or_none()
+        if listing is None:
+            return False
+        now = datetime.now(timezone.utc)
+        listing.is_active = False
+        listing.last_checked_at = now
+        listing.verification_status = verification_status
+        retained_evidence = dict(listing.extraction_evidence or {})
+        retained_evidence["last_verification"] = {
+            "status": verification_status,
+            "checked_at": now.isoformat(),
+            "evidence": (evidence or "")[:500],
+        }
+        listing.extraction_evidence = retained_evidence
+        await self.session.flush()
+        return True
 
     async def _record_funding_leads(
         self, results: list[dict[str, Any]], *, limit: int = 3,
@@ -803,6 +837,12 @@ class JobDiscoveryService:
                     continue
                 item, payload, fetch_error = result
                 if fetch_error:
+                    if fetch_error == "http_404_not_found":
+                        await self._mark_existing_listing_unavailable(
+                            str(item.get("url") or ""),
+                            verification_status="expired_http_404",
+                            evidence="The saved vacancy URL returned HTTP 404.",
+                        )
                     if fetch_error not in {"domain_skipped_after_previous_failure", "domain_in_cooldown", "duplicate_url_skipped", "domain_blocklisted", "ats_api_domain_blocklisted"}:
                         fetch_failed_count += 1
                         errors.append(f"{fetch_error}: {str(item.get('url') or '')[:250]}")
@@ -835,6 +875,13 @@ class JobDiscoveryService:
                         llm_failures["unexpected_error"] = llm_failures.get("unexpected_error", 0) + 1
                     extracted = None
                 if extracted is None:
+                    expired_marker = detect_expired_marker(payload)
+                    if expired_marker:
+                        await self._mark_existing_listing_unavailable(
+                            str(item.get("url") or ""),
+                            verification_status="expired_page_marker",
+                            evidence=expired_marker,
+                        )
                     rejected_count += 1
                     continue
                 excluded = {item.casefold().strip() for item in profile.preferences.excluded_companies}

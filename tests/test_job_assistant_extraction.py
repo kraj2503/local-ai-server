@@ -1,4 +1,5 @@
 from app.job_assistant.extraction import (
+    detect_expired_marker,
     extract_company,
     extract_job_fields,
     extract_required_skills,
@@ -207,3 +208,16 @@ def test_structured_job_feed_is_accepted_with_attribution_and_original_apply_url
     assert fields["source_type"] == "remote_job_board"
     assert fields["verification_status"] == "feed_verified"
     assert fields["extraction_evidence"]["source_attribution"] == "Himalayas"
+
+
+def test_expiry_detection_returns_only_explicit_closure_phrases():
+    assert detect_expired_marker("This JOB is no longer available.") == "this job is no longer available"
+    assert detect_expired_marker("Applications are closed for this role.") == "applications are closed"
+
+
+def test_expiry_detection_ignores_general_discussion_of_old_job_postings():
+    text = (
+        "Our careers blog explains how employers manage old job postings. "
+        "Some positions may have been filled in previous hiring cycles."
+    )
+    assert detect_expired_marker(text) is None

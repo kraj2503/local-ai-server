@@ -34,6 +34,18 @@ EXPIRED_MARKERS = (
     "this role has been filled",
 )
 
+
+def detect_expired_marker(text: str) -> str | None:
+    """Return an explicit vacancy-closure phrase found in fetched page text."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    normalized = " ".join(text.casefold().split())
+    for marker in EXPIRED_MARKERS:
+        if marker in normalized:
+            return marker
+    return None
+
+
 JOB_SIGNALS = (
     "job description", "responsibilities", "requirements", "qualifications",
     "apply now", "apply for this", "job id", "requisition", "employment type",
@@ -240,7 +252,7 @@ def extract_job_fields(
 
     combined = f"{title}\n{search_result.get('snippet', '')}\n{description}"
     lower = description.casefold()
-    if any(marker in lower for marker in EXPIRED_MARKERS):
+    if detect_expired_marker(description):
         return None
     signal_count = sum(1 for signal in JOB_SIGNALS if signal in lower)
     # Search snippets often contain the word "jobs" for category pages. Require
