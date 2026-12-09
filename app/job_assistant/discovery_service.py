@@ -285,7 +285,7 @@ class JobDiscoveryService:
 
         if host in self._failed_domains:
             return item, None, "domain_skipped_after_previous_failure"
-        persisted_until = self._persisted_cooldowns.get(host)
+        persisted_until = getattr(self, "_persisted_cooldowns", {}).get(host)
         if persisted_until is not None and persisted_until > datetime.now(timezone.utc):
             return item, None, "domain_in_cooldown"
         if cooldown_remaining(host) > 0:
@@ -297,7 +297,7 @@ class JobDiscoveryService:
                 return item, None, "domain_blocklisted"
             if api_host and api_host in getattr(self, "_blocked_domains", set()):
                 return item, None, "ats_api_domain_blocklisted"
-            persisted_until = self._persisted_cooldowns.get(host)
+            persisted_until = getattr(self, "_persisted_cooldowns", {}).get(host)
             if persisted_until is not None and persisted_until > datetime.now(timezone.utc):
                 return item, None, "domain_in_cooldown"
             if host in self._failed_domains or cooldown_remaining(host) > 0:
