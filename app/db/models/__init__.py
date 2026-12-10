@@ -13,6 +13,10 @@ from app.db.models.notification import Notification
 from app.db.models.push_subscription import PushSubscription
 from app.db.models.notification_delivery import NotificationDelivery
 from app.db.models.smart_home_device import SmartHomeDevice
+from app.db.models.resume_manager import (
+    ResumeVersion, ResumeBatchRun, ResumeBatchItem, ResumeCompanyResearch,
+    TailoredResume, ResumeApplicationEmail,
+)
 
 __all__ = [
     "CareerProfile",
@@ -37,4 +41,10 @@ __all__ = [
     "PushSubscription",
     "NotificationDelivery",
     "SmartHomeDevice",
+    "ResumeVersion",
+    "ResumeBatchRun",
+    "ResumeBatchItem",
+    "ResumeCompanyResearch",
+    "TailoredResume",
+    "ResumeApplicationEmail",
 ]

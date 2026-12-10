@@ -401,12 +401,13 @@
 
               <section class="profile-card">
                 <div class="profile-card-heading"><div><div class="eyebrow">10 · MASTER SOURCE</div><h2>Master resume</h2></div><span id="masterResumeFileLabel" class="profile-card-hint">No resume imported</span></div>
-                <p class="muted small profile-resume-note">Import a PDF with selectable text, TXT or Markdown. Home AI extracts the text into your profile; the original upload is not retained. You can review and edit the text below. Scanned PDFs and DOCX are not supported in this increment.</p>
+                <p class="muted small profile-resume-note">Upload a text-based PDF, TXT or Markdown file. Home AI retains each original file as a private immutable version. Tailored resumes use only the verified structured facts in this profile; imported source text is available for your review. Scanned PDFs are not supported.</p>
                 <div class="resume-import-row">
                   <input id="masterResumeUpload" type="file" accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown" class="profile-file-input">
                   <button id="uploadMasterResumeButton" class="secondary-button" type="button">Import resume</button>
                 </div>
-                <div class="profile-field"><label for="masterResumeText">Verified master resume text</label><textarea id="masterResumeText" rows="12" maxlength="100000" placeholder="Paste your verified resume content here, or import a PDF/TXT/Markdown file above."></textarea></div>
+                <div id="resumeVersionHistory" class="resume-version-history" aria-live="polite"><div class="empty-state">No immutable resume versions yet.</div></div>
+                <div class="profile-field"><label for="masterResumeText">Imported master resume text (review source)</label><textarea id="masterResumeText" rows="12" maxlength="100000" placeholder="Paste your verified resume content here, or import a PDF/TXT/Markdown file above."></textarea></div>
                 <p class="muted tiny" id="resumeImportStatus">Only the extracted text is saved in your career profile revision history.</p>
               </section>
 
@@ -444,9 +445,17 @@
             <div class="job-openings-actions">
               <button id="refreshJobOpeningsButton" class="secondary-button" type="button">↻ Refresh</button>
               <button id="runJobDiscoveryButton" class="primary-button" type="button">Search for jobs now</button>
+              <button id="runResumeManagerButton" class="secondary-button" type="button">Re-evaluate + tailor all active jobs</button>
             </div>
           </div>
           <div class="job-discovery-status" id="jobDiscoveryStatus" role="status">Loading discovery schedule…</div>
+          <section id="resumeManagerPanel" class="profile-card resume-manager-panel" aria-labelledby="resumeManagerHeading">
+            <div class="profile-card-heading"><div><div class="eyebrow">RESUME MANAGER · SEQUENTIAL PROCESSING</div><h2 id="resumeManagerHeading">Re-evaluation and tailored resumes</h2></div><button id="cancelResumeBatchButton" class="secondary-button compact-button hidden" type="button">Cancel batch</button></div>
+            <p class="muted small">Each active job is matched, researched individually and processed into a one-page A4 LaTeX/PDF resume. Email drafts are prepared for review only; nothing is sent automatically.</p>
+            <div id="resumeManagerRunStatus" class="resume-manager-status" role="status" aria-live="polite">No Resume Manager batch yet.</div>
+            <div class="resume-progress-track"><div id="resumeManagerProgressBar" class="resume-progress-fill"></div></div>
+            <div id="resumeManagerItems" class="resume-manager-items"><div class="empty-state">Upload a master resume, complete your structured profile and start a batch.</div></div>
+          </section>
           <div class="job-openings-filters">
             <div class="profile-field"><label for="jobOpeningsSearch">Search saved openings</label><input id="jobOpeningsSearch" type="search" maxlength="200" placeholder="Role, company, location or source"></div>
             <div class="profile-field"><label for="jobOpeningsCategory">Match category</label><select id="jobOpeningsCategory"><option value="">All matches</option><option value="strong_match">Strong match</option><option value="possible_match">Possible match</option><option value="poor_match">Poor match</option></select></div>

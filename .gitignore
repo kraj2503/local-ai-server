@@ -7,3 +7,6 @@ __pycache__/
 /infra/searxng/.env
 **.patch
 **.pyc
+
+# Private master resumes and generated LaTeX/PDF artifacts
+/data/private/resumes/

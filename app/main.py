@@ -18,7 +18,9 @@ from fastapi.staticfiles import StaticFiles
 from app.api.routes import pwa, job_assistant
 from app.api.routes import job_assistant_discovery
 from app.api.routes import smart_home
+from app.api.routes import resume_manager
 from app.job_assistant.scheduling import ensure_default_discovery_schedule
+from app.services.resume_manager_worker import ResumeManagerWorker
 
 # Importing this module registers the available task handlers.
 import app.scheduler.tasks  # noqa: F401
@@ -70,6 +72,11 @@ async def lifespan(app: FastAPI):
 
     app.state.scheduler_worker = worker
 
+    resume_manager_worker = ResumeManagerWorker(session_factory=get_session_factory())
+    resume_manager_task = asyncio.create_task(resume_manager_worker.run_forever())
+    app.state.resume_manager_worker = resume_manager_worker
+    logger.info("Resume Manager worker launched.")
+
     logger.info("Scheduler worker launched.")
 
     try:
@@ -78,6 +85,8 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Shutting down application...")
 
+        resume_manager_worker.stop()
+        await resume_manager_task
         worker.stop()
         await worker_task
         notification_worker.stop()
@@ -101,6 +110,7 @@ app.include_router(pwa.router)
 app.include_router(job_assistant.router)
 app.include_router(job_assistant_discovery.router)
 app.include_router(smart_home.router)
+app.include_router(resume_manager.router)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_DIR.mkdir(parents=True, exist_ok=True)

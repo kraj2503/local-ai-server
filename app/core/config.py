@@ -30,6 +30,13 @@ class Settings(BaseSettings):
     gmail_smtp_app_password: SecretStr | None = None
     gmail_smtp_from_name: str = "Home AI Job Assistant"
 
+    # Private resume artefacts; never place these under the public web directory.
+    resume_storage_dir: Path = Path("data/private/resumes")
+    resume_latex_engine: str = "lualatex"
+    resume_latex_timeout_seconds: int = Field(default=75, ge=10, le=180)
+    resume_company_research_cache_days: int = Field(default=10, ge=1, le=30)
+    resume_company_research_results_per_query: int = Field(default=5, ge=1, le=10)
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )

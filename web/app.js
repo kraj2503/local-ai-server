@@ -29,6 +29,9 @@ let jobOpeningsPage = 1;
 let jobOpeningsPageSize = 10;
 let jobOpeningsTotal = 0;
 let jobOpeningsRequestSequence = 0;
+let resumeBatchPollTimer = null;
+let resumeBatchPollInFlight = false;
+let resumeDraftEdits = {};
 let smartHomeDevice = null;
 let smartHomeStatusInFlight = false;
 let smartHomeStatusAbortController = null;
@@ -947,6 +950,7 @@ async function loadCareerProfile() {
     careerProfileLoaded = true;
     $("profileSaveStatus").textContent = "";
     await loadCareerProfileHistory();
+    await loadResumeVersions();
   } catch (error) {
     $("profileSaveStatus").textContent = error.message;
   }
@@ -1004,12 +1008,14 @@ async function showCareerProfileRevision(revisionNumber) {
   }
 }
 
-$("careerProfileForm").addEventListener("input", () => {
+$("careerProfileForm").addEventListener("input", (event) => {
+  if (event.target?.id === "masterResumeUpload") return;
   careerProfileDirty = true;
   $("profileSaveStatus").textContent = "Unsaved changes";
 });
 
-$("careerProfileForm").addEventListener("change", () => {
+$("careerProfileForm").addEventListener("change", (event) => {
+  if (event.target?.id === "masterResumeUpload") return;
   careerProfileDirty = true;
   $("profileSaveStatus").textContent = "Unsaved changes";
 });
@@ -1094,14 +1100,14 @@ $("jobsView").addEventListener("click", async (event) => {
 
 $("refreshProfileHistoryButton").addEventListener("click", loadCareerProfileHistory);
 
-$("uploadMasterResumeButton").addEventListener("click", async () => {
+async function uploadMasterResumeVersion() {
   if (careerProfileDirty) {
-    toast("Save your profile changes before importing a resume.");
+    toast("Save your structured profile changes before uploading a new master resume version.");
     return;
   }
   const file = $("masterResumeUpload").files?.[0];
   if (!file) {
-    toast("Choose a PDF, TXT or Markdown resume first.");
+    toast("Choose a PDF, TXT or Markdown source resume first.");
     return;
   }
   if (file.size > 8 * 1024 * 1024) {
@@ -1110,37 +1116,459 @@ $("uploadMasterResumeButton").addEventListener("click", async () => {
   }
   const button = $("uploadMasterResumeButton");
   button.disabled = true;
-  $("resumeImportStatus").textContent = "Extracting resume text…";
+  $("resumeImportStatus").textContent = "Extracting text and storing a private immutable version…";
   try {
-    const response = await fetch(`${API}/jobs/profile/resume?filename=${encodeURIComponent(file.name)}`, {
+    const response = await fetch(`${API}/jobs/resume-manager/versions?filename=${encodeURIComponent(file.name)}`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": file.type || "application/octet-stream" },
       body: file,
     });
-    const bodyText = await response.text();
+    const responseText = await response.text();
     let result;
-    try { result = bodyText ? JSON.parse(bodyText) : null; } catch { result = { detail: bodyText }; }
+    try { result = responseText ? JSON.parse(responseText) : null; } catch { result = { detail: responseText }; }
     if (response.status === 401) {
       showPairing();
       throw new Error("Your session has expired. Please pair again.");
     }
     if (!response.ok) throw new Error(result?.detail || `Upload failed (${response.status})`);
-    populateCareerProfile(result.profile);
-    updateProfileRevisionLabel(result.revision, result.updated_at);
-    careerProfileLoaded = true;
-    careerProfileDirty = false;
-    await loadCareerProfileHistory();
-    $("resumeImportStatus").textContent = `Imported ${file.name}. Review the extracted text, then save any edits.`;
+    $("resumeImportStatus").textContent = `Stored immutable resume version ${result.version_number}: ${result.filename}. Review the imported text and structured profile fields.`;
     $("masterResumeUpload").value = "";
-    toast("Master resume text imported and saved as a profile revision.");
+    await loadCareerProfile();
+    await loadResumeVersions();
+    toast(`Master resume saved as version ${result.version_number}.`);
   } catch (error) {
     $("resumeImportStatus").textContent = error.message;
-    toast(`Resume import failed: ${error.message}`);
+    toast(`Resume version upload failed: ${error.message}`);
   } finally {
     button.disabled = false;
   }
-});
+}
+
+$("uploadMasterResumeButton").addEventListener("click", uploadMasterResumeVersion);
+
+// ---------------------------------------------------------------------------
+// Resume Manager · immutable versions, sequential batches and reviewed SMTP
+// ---------------------------------------------------------------------------
+
+function resumeBatchIsActive(batch) {
+  return Boolean(batch && ["queued", "processing"].includes(batch.status));
+}
+
+async function loadResumeVersions() {
+  const container = $("resumeVersionHistory");
+  if (!container) return;
+  try {
+    const result = await api("/jobs/resume-manager/versions");
+    const versions = result.items || [];
+    container.replaceChildren();
+    if (!versions.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No immutable source versions yet. Upload your master resume above.";
+      container.append(empty);
+      return;
+    }
+    for (const version of versions) {
+      const row = document.createElement("div");
+      row.className = "resume-version-row";
+      const info = document.createElement("div");
+      const heading = document.createElement("strong");
+      heading.textContent = `Version ${version.version_number} · ${version.filename}`;
+      const meta = document.createElement("span");
+      meta.textContent = `${version.is_active ? "Active source" : "Historical version"} · Profile revision ${version.uploaded_profile_revision} · ${version.created_at ? new Date(version.created_at).toLocaleString() : "Unknown date"}`;
+      const hash = document.createElement("small");
+      hash.textContent = `SHA-256 ${version.sha256}`;
+      info.append(heading, meta, hash);
+      row.append(info);
+      const download = document.createElement("a");
+      download.href = `${API}/jobs/resume-manager/versions/${version.id}/download`;
+      download.textContent = "Download source";
+      download.rel = "noopener noreferrer";
+      row.append(download);
+      if (!version.is_active) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "secondary-button compact-button";
+        button.textContent = "Activate this version";
+        button.dataset.activateResumeVersion = version.id;
+        row.append(button);
+      } else {
+        const active = document.createElement("span");
+        active.className = "job-status-chip discovery-known";
+        active.textContent = "Active";
+        row.append(active);
+      }
+      container.append(row);
+    }
+  } catch (error) {
+    container.textContent = `Could not load resume versions: ${error.message}`;
+  }
+}
+
+async function handleResumeVersionAction(event) {
+  const button = event.target.closest("[data-activate-resume-version]");
+  if (!button) return;
+  if (!window.confirm("Restore this historical resume and the structured career-profile snapshot captured with it? A new immutable profile revision will be created.")) return;
+  button.disabled = true;
+  try {
+    const result = await api(`/jobs/resume-manager/versions/${button.dataset.activateResumeVersion}/activate`, { method: "POST" });
+    await loadCareerProfile();
+    await loadResumeVersions();
+    toast(`Resume version ${result.version_number} activated as a new profile revision.`);
+  } catch (error) {
+    toast(`Could not activate resume version: ${error.message}`);
+    button.disabled = false;
+  }
+}
+
+function rememberResumeDraftEdit(event) {
+  const card = event.target.closest("[data-resume-item]");
+  if (!card) return;
+  const itemId = card.dataset.resumeItem;
+  if (!resumeDraftEdits[itemId]) resumeDraftEdits[itemId] = {};
+  if (event.target.matches(".resume-email-to")) resumeDraftEdits[itemId].recipient = event.target.value;
+  if (event.target.matches(".resume-email-subject")) resumeDraftEdits[itemId].subject = event.target.value;
+  if (event.target.matches(".resume-email-body")) resumeDraftEdits[itemId].body = event.target.value;
+}
+
+function appendResumeExternalLink(parent, urlValue, label) {
+  const url = safeExternalUrl(urlValue);
+  if (!url) return;
+  const link = document.createElement("a");
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = label;
+  parent.append(link);
+}
+
+function renderResumeManagerBatch(batch) {
+  const status = $("resumeManagerRunStatus");
+  const bar = $("resumeManagerProgressBar");
+  const container = $("resumeManagerItems");
+  const startButton = $("runResumeManagerButton");
+  const cancelButton = $("cancelResumeBatchButton");
+  if (!batch) {
+    status.textContent = "No Resume Manager batch yet.";
+    bar.style.width = "0%";
+    container.replaceChildren();
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "Upload a master resume, complete your structured profile and start a batch.";
+    container.append(empty);
+    startButton.disabled = false;
+    cancelButton.classList.add("hidden");
+    return;
+  }
+  const items = batch.items || [];
+  const cancelled = items.filter((item) => item.status === "cancelled").length;
+  const done = Number(batch.ready_count || 0) + Number(batch.failed_count || 0) + cancelled;
+  const percent = batch.total_count ? Math.min(100, Math.round(done / batch.total_count * 100)) : 0;
+  bar.style.width = `${percent}%`;
+  status.textContent = `${batch.status.toUpperCase()} · ${done}/${batch.total_count} jobs processed · ${batch.ready_count} resumes ready · ${batch.failed_count} failed · Pinned profile revision ${batch.profile_revision}`;
+  startButton.disabled = resumeBatchIsActive(batch);
+  cancelButton.classList.toggle("hidden", !resumeBatchIsActive(batch));
+  cancelButton.dataset.resumeRunId = batch.id;
+  container.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "No job items were recorded in this batch.";
+    container.append(empty);
+    return;
+  }
+  for (const item of items) {
+    const card = document.createElement("article");
+    card.className = "resume-manager-item";
+    card.dataset.resumeItem = item.id;
+
+    const header = document.createElement("div");
+    header.className = "resume-manager-item-header";
+    const titleWrap = document.createElement("div");
+    const title = document.createElement("h3");
+    title.textContent = item.title || "Untitled role";
+    const company = document.createElement("p");
+    company.className = "muted small";
+    company.textContent = item.company || "Company not identified";
+    titleWrap.append(title, company);
+    const pill = document.createElement("span");
+    pill.className = `job-status-chip ${item.status === "failed" ? "freshness-stale" : item.status === "ready" ? "discovery-known" : "discovery-new"}`;
+    pill.textContent = `${item.status} · ${item.stage}`;
+    header.append(titleWrap, pill);
+    card.append(header);
+
+    const message = document.createElement("p");
+    message.className = "muted small resume-manager-progress-message";
+    message.textContent = `${item.progress_message || "Waiting in queue"}${Number.isInteger(item.match_score) ? ` · ${item.match_score}% match` : ""}`;
+    card.append(message);
+
+    const jobLinks = document.createElement("div");
+    jobLinks.className = "resume-manager-links";
+    appendResumeExternalLink(jobLinks, item.job_url, "Original job listing ↗");
+    if (item.application_url !== item.job_url) appendResumeExternalLink(jobLinks, item.application_url, "Application page ↗");
+    card.append(jobLinks);
+
+    const research = item.research || {};
+    const researchDetails = document.createElement("details");
+    researchDetails.className = "resume-research-details";
+    const researchSummary = document.createElement("summary");
+    const sourceCount = (research.sources || []).length;
+    const resumeReferences = Number(research.public_resume_reference_count || 0);
+    researchSummary.textContent = `Company / role research · ${research.status || "pending"} · ${sourceCount} source(s) · ${resumeReferences} public CV/resume reference(s)`;
+    researchDetails.append(researchSummary);
+    if (research.queries?.length) {
+      const querySummary = document.createElement("small");
+      querySummary.className = "muted tiny";
+      querySummary.textContent = `Research queries: ${research.queries.join(" · ")}`;
+      researchDetails.append(querySummary);
+    }
+    if (research.public_resume_note) {
+      const note = document.createElement("p");
+      note.className = "muted tiny resume-research-warning";
+      note.textContent = research.public_resume_note;
+      researchDetails.append(note);
+    }
+    for (const source of research.sources || []) {
+      const sourceRow = document.createElement("div");
+      sourceRow.className = "resume-research-source";
+      const kind = document.createElement("strong");
+      kind.textContent = source.kind === "public_resume_reference_unverified"
+        ? "Public résumé/CV reference · unverified"
+        : source.kind === "company_or_hiring_context" ? "Company / hiring context" : "Role / industry context";
+      const sourceTitle = document.createElement("span");
+      sourceTitle.textContent = source.title || "Search result";
+      sourceRow.append(kind, sourceTitle);
+      appendResumeExternalLink(sourceRow, source.url, "Open source ↗");
+      if (source.snippet) {
+        const snippet = document.createElement("small");
+        snippet.textContent = source.snippet;
+        sourceRow.append(snippet);
+      }
+      researchDetails.append(sourceRow);
+    }
+    if (research.errors?.length) {
+      const errors = document.createElement("small");
+      errors.textContent = `Research warnings: ${research.errors.join(" · ")}`;
+      researchDetails.append(errors);
+    }
+    card.append(researchDetails);
+
+    if (item.tailored_resume_id) {
+      const downloads = document.createElement("div");
+      downloads.className = "resume-manager-downloads";
+      const pdf = document.createElement("a");
+      pdf.href = `${API}/jobs/resume-manager/resumes/${item.tailored_resume_id}/download?format=pdf`;
+      pdf.target = "_blank";
+      pdf.rel = "noopener noreferrer";
+      pdf.textContent = "Download one-page PDF ↗";
+      const tex = document.createElement("a");
+      tex.href = `${API}/jobs/resume-manager/resumes/${item.tailored_resume_id}/download?format=tex`;
+      tex.target = "_blank";
+      tex.rel = "noopener noreferrer";
+      tex.textContent = "View LaTeX source ↗";
+      downloads.append(pdf, tex);
+      card.append(downloads);
+      if (item.ats_validation) {
+        const validation = document.createElement("small");
+        validation.className = "muted tiny";
+        validation.textContent = `A4 · ${item.page_count || item.ats_validation.page_count} page · ${item.ats_validation.font_size} · selectable text checked · ${item.ats_validation.omitted_evidence_count || 0} lower-priority fact(s) omitted to preserve one page. ATS compatibility is not guaranteed across vendors.`;
+        card.append(validation);
+        if ((item.ats_validation.omitted_evidence_preview || []).length) {
+          const omitted = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = "Content omitted for the one-page limit";
+          const list = document.createElement("ul");
+          for (const line of item.ats_validation.omitted_evidence_preview) {
+            const li = document.createElement("li");
+            li.textContent = line;
+            list.append(li);
+          }
+          omitted.append(summary, list);
+          card.append(omitted);
+        }
+      }
+    }
+
+    if (item.error) {
+      const error = document.createElement("p");
+      error.className = "resume-manager-error";
+      error.textContent = item.error;
+      card.append(error);
+    }
+
+    if (item.status === "ready" && item.email_body) {
+      const draft = document.createElement("details");
+      draft.className = "resume-email-draft";
+      draft.open = item.email_status !== "sent";
+      const draftSummary = document.createElement("summary");
+      draftSummary.textContent = `Gmail SMTP application email · ${item.email_status || "draft ready"}`;
+      draft.append(draftSummary);
+      const edits = resumeDraftEdits[item.id] || {};
+      const recipientLabel = document.createElement("label");
+      recipientLabel.textContent = "Recipient (review required)";
+      const recipient = document.createElement("input");
+      recipient.className = "resume-email-to";
+      recipient.type = "email";
+      recipient.maxLength = 320;
+      recipient.placeholder = "Enter a verified recruiter/contact email";
+      recipient.value = edits.recipient ?? item.suggested_recipient ?? "";
+      recipientLabel.append(recipient);
+      const subjectLabel = document.createElement("label");
+      subjectLabel.textContent = "Subject";
+      const subject = document.createElement("input");
+      subject.className = "resume-email-subject";
+      subject.maxLength = 300;
+      subject.value = edits.subject ?? item.email_subject ?? "";
+      subjectLabel.append(subject);
+      const bodyLabel = document.createElement("label");
+      bodyLabel.textContent = "Email body (edit before sending)";
+      const body = document.createElement("textarea");
+      body.className = "resume-email-body";
+      body.rows = 7;
+      body.maxLength = 12000;
+      body.value = edits.body ?? item.email_body ?? "";
+      bodyLabel.append(body);
+      draft.append(recipientLabel, subjectLabel, bodyLabel);
+      if (item.suggested_recipient) {
+        const hint = document.createElement("small");
+        hint.className = "muted tiny";
+        hint.textContent = "Suggested from Home AI's existing public-contact research (confidence threshold ≥85%). Verify it before sending.";
+        draft.append(hint);
+      } else {
+        const hint = document.createElement("small");
+        hint.className = "muted tiny";
+        hint.textContent = "No high-confidence recruiter address was found. Enter a recipient yourself; Home AI never guesses addresses.";
+        draft.append(hint);
+      }
+      const sendRow = document.createElement("div");
+      sendRow.className = "resume-email-send-row";
+      const send = document.createElement("button");
+      send.type = "button";
+      send.className = "primary-button compact-button";
+      send.dataset.sendResumeEmail = item.id;
+      send.textContent = item.email_status === "sent" ? "Sent" : item.email_status === "unknown" ? "Outcome unknown — blocked" : "Review and send via Gmail SMTP";
+      send.disabled = ["sent", "sending", "unknown"].includes(item.email_status);
+      sendRow.append(send);
+      if (item.email_status === "unknown") {
+        const warning = document.createElement("small");
+        warning.className = "resume-manager-error";
+        warning.textContent = "SMTP outcome is uncertain. Check Gmail Sent before any manual retry; Home AI blocks duplicate sends.";
+        sendRow.append(warning);
+      }
+      if (item.email_status === "sent") {
+        const confirmation = document.createElement("small");
+        confirmation.className = "muted small";
+        confirmation.textContent = "Sent through the configured Gmail SMTP account. Job status was not changed automatically.";
+        sendRow.append(confirmation);
+      }
+      draft.append(sendRow);
+      card.append(draft);
+    }
+    container.append(card);
+  }
+}
+
+let resumeBatchPollCurrentId = null;
+function stopResumeBatchPolling() {
+  if (resumeBatchPollTimer) clearInterval(resumeBatchPollTimer);
+  resumeBatchPollTimer = null;
+  resumeBatchPollCurrentId = null;
+}
+
+function watchResumeBatch(runId) {
+  if (resumeBatchPollCurrentId === runId && resumeBatchPollTimer) return;
+  stopResumeBatchPolling();
+  resumeBatchPollCurrentId = runId;
+  resumeBatchPollTimer = setInterval(async () => {
+    if (resumeBatchPollInFlight) return;
+    resumeBatchPollInFlight = true;
+    try {
+      const result = await api(`/jobs/resume-manager/runs/${runId}`);
+      renderResumeManagerBatch(result);
+      if (!resumeBatchIsActive(result)) stopResumeBatchPolling();
+    } catch (error) {
+      $("resumeManagerRunStatus").textContent = `Could not refresh Resume Manager status: ${error.message}`;
+    } finally {
+      resumeBatchPollInFlight = false;
+    }
+  }, 2500);
+}
+
+async function loadLatestResumeBatch() {
+  try {
+    const result = await api("/jobs/resume-manager/runs/latest");
+    renderResumeManagerBatch(result);
+    if (resumeBatchIsActive(result)) watchResumeBatch(result.id);
+    else stopResumeBatchPolling();
+  } catch (error) {
+    $("resumeManagerRunStatus").textContent = `Could not load Resume Manager: ${error.message}`;
+  }
+}
+
+async function startResumeManagerBatch() {
+  const button = $("runResumeManagerButton");
+  if (button.disabled) return;
+  if (careerProfileDirty) {
+    toast("Save your career profile before re-evaluating jobs; the batch pins the current saved revision.");
+    switchJobsPanel("profile");
+    return;
+  }
+  button.disabled = true;
+  $("resumeManagerRunStatus").textContent = "Creating a durable batch from all active job openings…";
+  try {
+    const result = await api("/jobs/resume-manager/runs", { method: "POST" });
+    resumeDraftEdits = {};
+    const batch = await api(`/jobs/resume-manager/runs/${result.id}`);
+    renderResumeManagerBatch(batch);
+    watchResumeBatch(result.id);
+    toast(`Resume Manager queued ${result.total_count} active job(s).`);
+  } catch (error) {
+    $("resumeManagerRunStatus").textContent = error.message;
+    toast(`Could not start Resume Manager: ${error.message}`);
+    button.disabled = false;
+  }
+}
+
+async function cancelResumeManagerBatch() {
+  const runId = $("cancelResumeBatchButton").dataset.resumeRunId;
+  if (!runId || !window.confirm("Cancel the remaining jobs in this Resume Manager batch? The current stage may finish before cancellation takes effect.")) return;
+  try {
+    const result = await api(`/jobs/resume-manager/runs/${runId}/cancel`, { method: "POST" });
+    renderResumeManagerBatch(result);
+    if (!resumeBatchIsActive(result)) stopResumeBatchPolling();
+  } catch (error) {
+    toast(`Could not cancel batch: ${error.message}`);
+  }
+}
+
+async function handleResumeManagerItemAction(event) {
+  const button = event.target.closest("[data-send-resume-email]");
+  if (!button) return;
+  const card = button.closest("[data-resume-item]");
+  const itemId = button.dataset.sendResumeEmail;
+  const recipient = card.querySelector(".resume-email-to")?.value.trim() || "";
+  const subject = card.querySelector(".resume-email-subject")?.value.trim() || "";
+  const body = card.querySelector(".resume-email-body")?.value.trim() || "";
+  if (!recipient || !subject || !body) {
+    toast("Enter a recipient, subject and email body before sending.");
+    return;
+  }
+  if (!window.confirm(`Send this application email with the one-page PDF attached to ${recipient}?`)) return;
+  button.disabled = true;
+  button.textContent = "Sending…";
+  try {
+    await api(`/jobs/resume-manager/items/${itemId}/send-email`, {
+      method: "POST",
+      body: JSON.stringify({ recipient, subject, body }),
+    });
+    toast("Application email sent through Gmail SMTP.");
+    await loadLatestResumeBatch();
+  } catch (error) {
+    toast(`Email not confirmed as sent: ${error.message}`);
+    await loadLatestResumeBatch();
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Job discovery and matching
@@ -1551,6 +1979,7 @@ async function loadJobOpeningsPage() {
     loadJobDiscoveryRuns(),
     loadJobRecruiterContacts(),
     loadJobFundingLeads(),
+    loadLatestResumeBatch(),
   ]);
 }
 
@@ -1558,6 +1987,11 @@ $("careerProfileTab").addEventListener("click", () => switchJobsPanel("profile")
 $("jobOpeningsTab").addEventListener("click", () => switchJobsPanel("openings"));
 $("refreshJobOpeningsButton").addEventListener("click", () => loadJobOpeningsPage());
 $("refreshJobRunsButton").addEventListener("click", () => loadJobDiscoveryRuns());
+$("runResumeManagerButton").addEventListener("click", startResumeManagerBatch);
+$("cancelResumeBatchButton").addEventListener("click", cancelResumeManagerBatch);
+$("resumeVersionHistory").addEventListener("click", handleResumeVersionAction);
+$("resumeManagerItems").addEventListener("input", rememberResumeDraftEdit);
+$("resumeManagerItems").addEventListener("click", handleResumeManagerItemAction);
 
 for (const id of ["jobOpeningsSearch", "jobOpeningsCategory", "jobOpeningsMinScore", "jobOpeningsDiscoveryStatus", "jobOpeningsFreshness", "jobOpeningsSort", "jobOpeningsSortOrder"]) {
   $(id).addEventListener(id === "jobOpeningsSearch" ? "input" : "change", () => {

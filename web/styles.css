@@ -1777,3 +1777,36 @@ button:disabled {
     flex: 1;
   }
 }
+
+/* Home AI Resume Manager */
+.resume-version-history { display: grid; gap: 9px; margin: 12px 0 16px; }
+.resume-version-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 12px; border: 1px solid var(--border, #d7dce2); border-radius: 10px; }
+.resume-version-row > div { min-width: 0; display: grid; gap: 3px; }
+.resume-version-row strong, .resume-version-row span, .resume-version-row small { overflow-wrap: anywhere; }
+.resume-version-row span, .resume-version-row small { color: var(--muted, #667085); font-size: 12px; }
+.resume-manager-panel { margin: 18px 0; }
+.resume-manager-status { margin: 10px 0; font-size: 13px; color: var(--muted, #667085); }
+.resume-progress-track { width: 100%; height: 8px; overflow: hidden; border-radius: 999px; background: var(--surface-2, #e8ebef); }
+.resume-progress-fill { width: 0; height: 100%; border-radius: inherit; background: var(--accent, #5266d8); transition: width .2s ease; }
+.resume-manager-items { display: grid; gap: 12px; margin-top: 14px; }
+.resume-manager-item { display: grid; gap: 9px; padding: 14px; border: 1px solid var(--border, #d7dce2); border-radius: 12px; }
+.resume-manager-item-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.resume-manager-item-header h3 { margin: 0; font-size: 15px; }
+.resume-manager-item-header p { margin: 3px 0 0; }
+.resume-manager-progress-message { margin: 0; }
+.resume-manager-links, .resume-manager-downloads { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
+.resume-research-details, .resume-email-draft { border-top: 1px solid var(--border, #d7dce2); padding-top: 8px; }
+.resume-research-details summary, .resume-email-draft summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.resume-research-warning { margin: 8px 0; }
+.resume-research-source { display: grid; gap: 3px; padding: 8px 0; border-bottom: 1px solid var(--border, #e4e7ec); font-size: 12px; }
+.resume-research-source small { color: var(--muted, #667085); }
+.resume-manager-error { color: var(--danger, #b42318); font-size: 12px; overflow-wrap: anywhere; }
+.resume-email-draft { display: grid; gap: 9px; }
+.resume-email-draft label { display: grid; gap: 5px; font-size: 12px; font-weight: 600; }
+.resume-email-draft input, .resume-email-draft textarea { width: 100%; padding: 9px 10px; border: 1px solid var(--border, #d0d5dd); border-radius: 8px; background: var(--input-bg, #fff); color: inherit; font: inherit; font-weight: 400; }
+.resume-email-send-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.resume-email-send-row small { max-width: 540px; }
+@media (max-width: 680px) {
+  .resume-version-row, .resume-manager-item-header { align-items: stretch; flex-direction: column; }
+  .resume-email-send-row .primary-button { width: 100%; }
+}
