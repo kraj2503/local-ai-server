@@ -1,6 +1,8 @@
 from app.job_assistant.sources import (
     _himalayas_listing_url,
     _normalize_feed_job,
+    _normalize_jobicy_job,
+    _normalize_remotive_job,
     _profile_relevant,
     extract_funded_company,
 )
@@ -201,3 +203,49 @@ def test_blocklist_upsert_is_exact_host_and_persistent_conflict_safe():
         assert service.session.commits == 1
 
     asyncio.run(scenario())
+
+
+def test_jobicy_normalizer_preserves_listing_and_application_urls():
+    item = _normalize_jobicy_job({
+        "id": 123, "jobTitle": "AI Engineer", "companyName": "Acme AI",
+        "jobDescription": "Build and deploy production AI systems. " * 12,
+        "url": "https://jobicy.com/jobs/123-ai-engineer",
+        "applyUrl": "https://careers.acme.example/apply/123",
+        "jobGeo": "Worldwide", "jobType": "Full-time",
+        "salaryMin": 100000, "salaryMax": 150000,
+        "salaryCurrency": "USD", "salaryPeriod": "yearly",
+        "pubDate": "2026-12-01T10:00:00Z",
+    })
+    assert item is not None
+    assert item["source_name"] == "Jobicy"
+    assert item["url"] == "https://jobicy.com/jobs/123-ai-engineer"
+    assert item["application_url"] == "https://careers.acme.example/apply/123"
+    assert item["_provider_id"] == "123"
+
+
+def test_remotive_normalizer_preserves_listing_and_attribution():
+    item = _normalize_remotive_job({
+        "id": 456, "title": "Backend Engineer", "company_name": "Example Systems",
+        "description": "Build and maintain distributed backend services. " * 12,
+        "url": "https://remotive.com/remote-jobs/software-dev/backend-engineer-456",
+        "candidate_required_location": "Worldwide", "salary": "$100k–$140k",
+        "job_type": "full_time", "publication_date": "2026-12-01T10:00:00",
+    })
+    assert item is not None
+    assert item["source_name"] == "Remotive"
+    assert item["url"].startswith("https://remotive.com/")
+    assert item["application_url"] == item["url"]
+    assert item["_provider_id"] == "456"
+
+
+def test_new_provider_normalizers_reject_invalid_urls():
+    assert _normalize_jobicy_job({
+        "jobTitle": "AI Engineer", "companyName": "Acme",
+        "jobDescription": "Build AI systems. " * 20,
+        "url": "javascript:alert(1)",
+    }) is None
+    assert _normalize_remotive_job({
+        "title": "Backend Engineer", "company_name": "Acme",
+        "description": "Build backend systems. " * 20,
+        "url": "http://127.0.0.1/admin",
+    }) is None

@@ -1,7 +1,7 @@
 from app.db.models.career_profile import CareerProfile, CareerProfileRevision
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
 from app.db.models.job_discovery_report import JobDiscoveryReportDelivery
-from app.db.models.job_research import CompanySource, JobSourceBlocklist, JobSourceHealth, RecruiterContact
+from app.db.models.job_research import CompanySource, JobFeedSyncState, JobSourceBlocklist, JobSourceHealth, RecruiterContact
 from app.db.models.conversation import Conversation
 from app.db.models.message import Message
 from app.db.models.memory import Memory
@@ -26,6 +26,7 @@ __all__ = [
     "RecruiterContact",
     "JobSourceBlocklist",
     "JobSourceHealth",
+    "JobFeedSyncState",
     "Conversation",
     "Message",
     "Memory",

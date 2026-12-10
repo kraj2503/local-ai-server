@@ -86,3 +86,18 @@ class JobSourceHealth(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+class JobFeedSyncState(Base):
+    # Persistent polling schedule for a public job-feed provider.
+    __tablename__ = "job_feed_sync_state"
+    __table_args__ = (
+        Index("ix_job_feed_sync_state_next_allowed_at", "next_allowed_at"),
+    )
+
+    provider: Mapped[str] = mapped_column(String(40), primary_key=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_allowed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

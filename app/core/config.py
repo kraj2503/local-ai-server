@@ -81,6 +81,14 @@ class Settings(BaseSettings):
     job_discovery_max_search_queries: int = Field(default=40, ge=10, le=40)
     job_discovery_funding_research_enabled: bool = True
     job_discovery_funding_company_limit: int = Field(default=3, ge=0, le=5)
+    # Additional public remote-job providers; polling state is persisted.
+    job_discovery_jobicy_enabled: bool = True
+    job_discovery_jobicy_poll_interval_hours: int = Field(default=1, ge=1, le=24)
+    job_discovery_jobicy_max_jobs: int = Field(default=100, ge=1, le=100)
+    job_discovery_remotive_enabled: bool = True
+    # Remotive terms permit no more than four API requests per day.
+    job_discovery_remotive_poll_interval_hours: int = Field(default=6, ge=6, le=24)
+    job_discovery_remotive_max_jobs: int = Field(default=100, ge=1, le=100)
     job_discovery_public_feeds_enabled: bool = True
     # Maximum unique job pages to fetch per run (separate from HR research pages).
     job_discovery_max_jobs: int = Field(default=100, ge=1, le=100)

@@ -170,16 +170,48 @@ def _profile_relevant(item: dict[str, Any], titles: list[str], skills: list[str]
     return skill_hits >= 2
 
 
+
+
+def _normalize_jobicy_job(job: dict[str, Any]) -> dict[str, Any] | None:
+    salary = None
+    if job.get("salaryMin") or job.get("salaryMax"):
+        currency = str(job.get("salaryCurrency") or "").strip()
+        period = str(job.get("salaryPeriod") or "annual").strip()
+        salary = f"{currency} {job.get('salaryMin') or '?'}–{job.get('salaryMax') or '?'} ({period})".strip()
+    return _normalize_feed_job(
+        source_name="Jobicy", source_url=job.get("url"),
+        title=job.get("jobTitle"), company=job.get("companyName"),
+        description=job.get("jobDescription"),
+        application_url=job.get("applyUrl") or job.get("url"),
+        location=job.get("jobGeo") or "Remote — check listing for eligible countries",
+        salary=salary, employment=job.get("jobType"), arrangement="Remote",
+        published=_published_iso(job.get("pubDate")), provider_id=job.get("id"),
+    )
+
+
+def _normalize_remotive_job(job: dict[str, Any]) -> dict[str, Any] | None:
+    return _normalize_feed_job(
+        source_name="Remotive", source_url=job.get("url"),
+        title=job.get("title"), company=job.get("company_name"),
+        description=job.get("description"), application_url=job.get("url"),
+        location=job.get("candidate_required_location") or "Remote — check listing for eligible countries",
+        salary=job.get("salary"), employment=job.get("job_type"), arrangement="Remote",
+        published=_published_iso(job.get("publication_date")), provider_id=job.get("id"),
+    )
+
 async def fetch_public_job_feeds(
     profile: Any,
     *,
     enabled: bool = True,
     blocked_domains: set[str] | None = None,
     on_access_denied: Any | None = None,
-) -> tuple[list[dict[str, Any]], list[str]]:
+    provider_enabled: set[str] | None = None,
+    provider_limits: dict[str, int] | None = None,
+    return_provider_status: bool = False,
+) -> tuple[list[dict[str, Any]], list[str]] | tuple[list[dict[str, Any]], list[str], dict[str, bool]]:
     """Fetch bounded public feeds while honoring persisted host-level access denials."""
     if not enabled:
-        return [], []
+        return ([], [], {}) if return_provider_status else ([], [])
     titles = list(dict.fromkeys((profile.preferences.preferred_titles or [profile.professional_headline or ""])[:3]))
     titles = [title for title in titles if title]
     skills = list(dict.fromkeys((profile.skills or [])[:4]))
@@ -284,9 +316,54 @@ async def fetch_public_job_feeds(
                     normalized.append(item)
             return normalized
 
+        async def jobicy() -> list[dict[str, Any]]:
+            limit = min(100, max(1, (provider_limits or {}).get("Jobicy", 100)))
+            response = await _get(
+                client, "https://jobicy.com/api/jobs",
+                params={"count": limit, "geo": "Remote", "tag": keyword[:80]},
+                blocked_domains=blocked_domains,
+            )
+            data = response.json()
+            if not isinstance(data, dict) or not isinstance(data.get("jobs", []), list):
+                raise ValueError("jobicy_invalid_response")
+            normalized = []
+            for job in data.get("jobs", [])[:limit]:
+                if isinstance(job, dict):
+                    item = _normalize_jobicy_job(job)
+                    if item:
+                        results.append(item)
+                        normalized.append(item)
+            return normalized
+
+        async def remotive() -> list[dict[str, Any]]:
+            limit = min(100, max(1, (provider_limits or {}).get("Remotive", 100)))
+            response = await _get(
+                client, "https://remotive.com/api/remote-jobs",
+                params={"search": keyword[:80], "limit": limit},
+                blocked_domains=blocked_domains,
+            )
+            data = response.json()
+            if not isinstance(data, dict) or not isinstance(data.get("jobs", []), list):
+                raise ValueError("remotive_invalid_response")
+            normalized = []
+            for job in data.get("jobs", [])[:limit]:
+                if isinstance(job, dict):
+                    item = _normalize_remotive_job(job)
+                    if item:
+                        results.append(item)
+                        normalized.append(item)
+            return normalized
+
         adapters = [("Himalayas", himalayas), ("Remote OK", remoteok), ("We Work Remotely", wwr)]
+        if provider_enabled is None or "Jobicy" in provider_enabled:
+            adapters.append(("Jobicy", jobicy))
+        if provider_enabled is None or "Remotive" in provider_enabled:
+            adapters.append(("Remotive", remotive))
         outcomes = await asyncio.gather(*(adapter() for _, adapter in adapters), return_exceptions=True)
+        provider_status: dict[str, bool] = {}
         for (name, adapter), outcome in zip(adapters, outcomes):
+            if name in {"Jobicy", "Remotive"}:
+                provider_status[name] = not isinstance(outcome, BaseException)
             if isinstance(outcome, FeedDomainBlocked):
                 continue
             if isinstance(outcome, httpx.HTTPStatusError):
@@ -305,7 +382,10 @@ async def fetch_public_job_feeds(
     deduped: dict[str, dict[str, Any]] = {}
     for item in filtered:
         deduped.setdefault(item["url"], item)
-    return list(deduped.values())[:50], errors
+    normalized_results = list(deduped.values())
+    if return_provider_status:
+        return normalized_results[:100], errors, provider_status
+    return normalized_results[:50], errors
 
 
 def extract_funded_company(result: dict[str, Any]) -> str | None:

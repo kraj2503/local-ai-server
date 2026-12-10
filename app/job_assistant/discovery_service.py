@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.core.config import Settings, get_settings
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
-from app.db.models.job_research import CompanySource, JobSourceBlocklist, JobSourceHealth, RecruiterContact
+from app.db.models.job_research import CompanySource, JobFeedSyncState, JobSourceBlocklist, JobSourceHealth, RecruiterContact
 from app.job_assistant.ats import ATSFetchError, ats_api_hostname, fetch_public_ats_posting, looks_like_search_or_category_url
 from app.job_assistant.extraction import detect_expired_marker, extract_job_fields, normalize_company_name
 from app.job_assistant.discovery_history import classify_discovery_status
@@ -789,6 +789,26 @@ class JobDiscoveryService:
             await self.session.commit()
         return researched
 
+    async def _feed_provider_is_due(self, provider: str) -> bool:
+        state = await self.session.get(JobFeedSyncState, provider)
+        if state is None or state.next_allowed_at is None:
+            return True
+        next_allowed = state.next_allowed_at
+        if next_allowed.tzinfo is None:
+            next_allowed = next_allowed.replace(tzinfo=timezone.utc)
+        return next_allowed <= datetime.now(timezone.utc)
+
+    async def _record_feed_provider_success(self, provider: str, interval_hours: int) -> None:
+        now = datetime.now(timezone.utc)
+        state = await self.session.get(JobFeedSyncState, provider)
+        if state is None:
+            state = JobFeedSyncState(provider=provider)
+            self.session.add(state)
+        state.last_success_at = now
+        state.next_allowed_at = now + timedelta(hours=interval_hours)
+        state.last_error = None
+        await self.session.flush()
+
     async def run(
         self, *, max_candidates: int = 100, max_jobs: int | None = None,
         trigger: str = "manual",
@@ -862,13 +882,38 @@ class JobDiscoveryService:
                 errors.extend(funded_errors)
                 searched_count += funded_searched
 
-            feed_candidates, feed_errors = await fetch_public_job_feeds(
+            provider_intervals = {
+                "Jobicy": self.settings.job_discovery_jobicy_poll_interval_hours,
+                "Remotive": self.settings.job_discovery_remotive_poll_interval_hours,
+            }
+            provider_flags = {
+                "Jobicy": self.settings.job_discovery_jobicy_enabled,
+                "Remotive": self.settings.job_discovery_remotive_enabled,
+            }
+            due_providers = set()
+            if self.settings.job_discovery_public_feeds_enabled:
+                for provider, is_enabled in provider_flags.items():
+                    if is_enabled and await self._feed_provider_is_due(provider):
+                        due_providers.add(provider)
+            feed_candidates, feed_errors, provider_status = await fetch_public_job_feeds(
                 profile,
                 enabled=self.settings.job_discovery_public_feeds_enabled,
                 blocked_domains=self._blocked_domains,
                 on_access_denied=self._record_access_denial,
+                provider_enabled=due_providers,
+                provider_limits={
+                    "Jobicy": self.settings.job_discovery_jobicy_max_jobs,
+                    "Remotive": self.settings.job_discovery_remotive_max_jobs,
+                },
+                return_provider_status=True,
             )
             errors.extend(feed_errors)
+            for provider, succeeded in provider_status.items():
+                if succeeded and provider in due_providers:
+                    await self._record_feed_provider_success(
+                        provider, provider_intervals[provider],
+                    )
+            await self.session.commit()
             # Prioritize funded-company follow-ups and profile-filtered structured feeds,
             # then fill the remaining candidate budget from general web discovery.
             ordered_candidates = funded_job_results + feed_candidates + candidates
