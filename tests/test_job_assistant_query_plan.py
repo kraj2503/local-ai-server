@@ -13,9 +13,11 @@ def test_query_plan_is_profile_led_bounded_and_includes_ats_startups_funding_and
         },
     })
     queries = build_job_search_queries(profile)
-    assert 15 <= len(queries) <= 17
+    assert 15 <= len(queries) <= 40
     assert any('"AI Engineer" jobs Pune' in query for query in queries)
     assert any("site:boards.greenhouse.io" in query for query in queries)
+    assert any("site:myworkdayjobs.com" in query for query in queries)
+    assert any("Anthropic" in query and "OpenAI" in query for query in queries)
     assert any("startup" in query for query in queries)
     assert any("funding" in query or "raised" in query for query in queries)
     assert any("salary" in query or "compensation" in query for query in queries)

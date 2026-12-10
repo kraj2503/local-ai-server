@@ -207,7 +207,7 @@ class JobDiscoveryService:
             "query": query,
             "categories": categories,
             "time_range": time_range,
-            "max_results": min(10, self.settings.job_discovery_results_per_query),
+            "max_results": min(20, self.settings.job_discovery_results_per_query),
         })
         try:
             payload = json.loads(response) if isinstance(response, str) else response

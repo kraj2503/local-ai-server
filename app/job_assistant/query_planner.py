@@ -33,7 +33,7 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
 
     def add(query: str) -> None:
         query = " ".join(query.split())[:500]
-        if query and query not in queries and len(queries) < 20:
+        if query and query not in queries and len(queries) < 40:
             queries.append(query)
 
     # Global and work-from-anywhere searches are first-class, not fallbacks.
@@ -46,8 +46,28 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
         add(f'({role_expression}) jobs worldwide remote hiring')
 
     # Direct public ATS listings across international employers.
-    for domain in ("boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com"):
+    for domain in (
+        "boards.greenhouse.io",
+        "jobs.lever.co",
+        "jobs.ashbyhq.com",
+        "jobs.smartrecruiters.com",
+        "careers.icims.com",
+        "myworkdayjobs.com",
+    ):
         add(f'site:{domain} ("{titles[0]}" OR "{titles[-1]}")')
+
+    # Search official employer career pages directly. These are discovery
+    # queries only; results still pass URL validation and fetch checks.
+    employer_groups = (
+        ("OpenAI", "Anthropic", "Google DeepMind", "Microsoft"),
+        ("NVIDIA", "Amazon", "Meta", "Apple"),
+        ("Databricks", "Cohere", "Mistral AI", "Perplexity"),
+        ("Stripe", "Salesforce", "Adobe", "Atlassian"),
+        ("Snowflake", "Palantir", "Cloudflare", "Shopify"),
+    )
+    for group in employer_groups:
+        employers = " OR ".join(f'"{company}"' for company in group)
+        add(f'({employers}) ("{titles[0]}" OR "{titles[-1]}") careers jobs hiring')
 
     # Startup ecosystems and hiring platforms.
     add(f'site:wellfound.com/jobs "{titles[0]}"')
@@ -70,4 +90,4 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
     if preferences.industries:
         add(f'"{titles[0]}" hiring {preferences.industries[0]} worldwide remote careers')
 
-    return queries[:17]
+    return queries[:40]

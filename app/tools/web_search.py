@@ -24,7 +24,7 @@ class WebSearchInput(BaseModel):
     max_results: int = Field(
         default=5,
         ge=1,
-        le=10,
+        le=20,
         description="Maximum number of search results.",
     )
 
