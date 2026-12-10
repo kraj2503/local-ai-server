@@ -178,3 +178,74 @@ def test_discovery_falls_back_to_authenticated_port_scan(monkeypatch, tmp_path):
     )
     assert result[0] == "192.168.1.90"
     assert result[2]["dps"]["20"] is True
+
+
+
+def test_status_client_disables_tinytuya_retry_sleep(monkeypatch):
+    calls = []
+
+    class FakeDevice:
+        def __init__(self, **kwargs):
+            calls.append(("init", kwargs))
+
+        def set_socketTimeout(self, value):
+            calls.append(("timeout", value))
+
+        def set_socketRetryLimit(self, value):
+            calls.append(("retry_limit", value))
+
+        def set_socketRetryDelay(self, value):
+            calls.append(("retry_delay", value))
+
+        def set_sendRetryLimit(self, value):
+            calls.append(("send_retry_limit", value))
+
+        def set_retry(self, value):
+            calls.append(("retry", value))
+
+        def status(self):
+            return {"dps": {"20": True}}
+
+    monkeypatch.setattr(tuya_lan.tinytuya, "Device", FakeDevice)
+    result = tuya_lan._status_at("192.168.1.7", "device-id", "0123456789abcdef", "3.3")
+
+    assert result == {"dps": {"20": True}}
+    assert ("timeout", 2) in calls
+    assert ("retry_limit", 1) in calls
+    assert ("retry_delay", 0) in calls
+    assert ("send_retry_limit", 0) in calls
+    assert ("retry", False) in calls
+
+
+def test_known_mac_auth_failure_does_not_scan_entire_subnet(monkeypatch, tmp_path):
+    network = ipaddress.ip_network("192.168.1.0/24")
+    monkeypatch.setattr(tuya_lan, "load_credentials", _credentials)
+    monkeypatch.setattr(tuya_lan, "get_local_networks", lambda: [network])
+    monkeypatch.setattr(tuya_lan, "find_ips_by_mac", lambda mac, networks: ["192.168.1.7"])
+    monkeypatch.setattr(
+        tuya_lan,
+        "authenticated_status",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        tuya_lan,
+        "find_tuya_hosts",
+        AsyncMock(side_effect=AssertionError("known MAC auth failure must not launch a subnet scan")),
+    )
+
+    with pytest.raises(tuya_lan.SmartHomeError, match="currently maps to 192.168.1.7"):
+        asyncio.run(
+            tuya_lan.discover_device(_settings(tmp_path, "aa:bb:cc:dd:ee:ff"))
+        )
+
+
+def test_discovery_has_a_hard_deadline(monkeypatch, tmp_path):
+    async def slow_discovery(*args, **kwargs):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(tuya_lan, "_discover_device_impl", slow_discovery)
+    settings = _settings(tmp_path)
+    settings.smart_home_discovery_timeout_seconds = 0.01
+
+    with pytest.raises(tuya_lan.SmartHomeTimeoutError, match="0.01-second deadline"):
+        asyncio.run(tuya_lan.discover_device(settings))

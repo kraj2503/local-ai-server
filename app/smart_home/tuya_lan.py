@@ -1,4 +1,4 @@
-"""WIPRO_MAC_DHCP_REDISCOVERY_V1: Tuya LAN discovery and authenticated control.
+"""SMART_HOME_PENDING_FIX_V1: WIPRO_MAC_DHCP_REDISCOVERY_V1: Tuya LAN discovery and authenticated control.
 
 The last-known IP is only a cache. The stable Tuya device ID plus a successful
 authenticated status request is the identity check after DHCP changes.
@@ -24,6 +24,19 @@ SUPPORTED_VERSIONS = ("3.5", "3.4", "3.3", "3.2", "3.1")
 
 class SmartHomeError(RuntimeError):
     pass
+
+
+class SmartHomeTimeoutError(SmartHomeError):
+    """Raised when bounded LAN discovery exceeds its configured deadline."""
+
+
+def _configure_tuya_client(device: Any) -> None:
+    """Apply short, single-attempt network settings to TinyTuya 1.21.x."""
+    device.set_socketTimeout(2)
+    device.set_socketRetryLimit(1)
+    device.set_socketRetryDelay(0)
+    device.set_sendRetryLimit(0)
+    device.set_retry(False)
 
 
 def normalize_mac(value: str | None) -> str | None:
@@ -131,7 +144,7 @@ async def _port_is_open(
                 asyncio.open_connection(host, TUYA_PORT), timeout=timeout
             )
             writer.close()
-            await writer.wait_closed()
+            await asyncio.wait_for(writer.wait_closed(), timeout=timeout)
             return True
         except (OSError, asyncio.TimeoutError):
             return False
@@ -164,7 +177,10 @@ def _status_at(
         local_key=local_key,
         version=float(version),
     )
-    device.set_socketTimeout(3)
+    # TinyTuya defaults to five connection retries with a five-second delay.
+    # That is unacceptable for a request/response UI path. Use one bounded
+    # attempt per protocol, no delayed reconnects, and no payload retransmits.
+    _configure_tuya_client(device)
     try:
         result = device.status()
     except Exception:
@@ -304,7 +320,7 @@ def find_ip_by_mac(
     """Compatibility helper returning the highest-priority candidate only."""
     matches = find_ips_by_mac(mac_address, networks)
     return matches[0] if matches else None
-async def discover_device(
+async def _discover_device_impl(
     settings: Settings,
     *,
     last_ip: str | None = None,
@@ -352,6 +368,18 @@ async def discover_device(
                 version, status = authenticated
                 logger.info("Resolved Wipro bulb by configured MAC at %s", mac_ip)
                 return mac_ip, version, status, credentials
+        if mac_ips:
+            # A MAC match is a much stronger locator than a generic open port.
+            # Do not silently spend minutes scanning the rest of the subnet if
+            # the exact MAC candidate rejects the configured Tuya credentials.
+            raise SmartHomeError(
+                "The configured Wi-Fi MAC "
+                f"{mac_address} currently maps to {', '.join(mac_ips)}, but "
+                "the bulb did not return authenticated Tuya status there. "
+                "The subnet scan was skipped. Check the Tuya device_id/local_key, "
+                "confirm this is the bulb's Wi-Fi MAC, and verify that local "
+                "Tuya control is enabled for this bulb model."
+            )
 
     # Keep the existing bounded fallback for routers/OSes whose neighbour
     # cache has not learned the bulb yet.
@@ -387,6 +415,28 @@ async def discover_device(
     )
 
 
+async def discover_device(
+    settings: Settings,
+    *,
+    last_ip: str | None = None,
+    last_version: str | None = None,
+) -> tuple[str, str, dict[str, Any], dict[str, str]]:
+    """Run discovery with a hard wall-clock deadline for API and agent callers."""
+    timeout = float(getattr(settings, "smart_home_discovery_timeout_seconds", 18))
+    try:
+        return await asyncio.wait_for(
+            _discover_device_impl(
+                settings, last_ip=last_ip, last_version=last_version
+            ),
+            timeout=timeout,
+        )
+    except asyncio.TimeoutError as exc:
+        raise SmartHomeTimeoutError(
+            f"Wipro discovery exceeded its {timeout:g}-second deadline. "
+            "The request was stopped; check the server log for the last discovery stage."
+        ) from exc
+
+
 async def read_status(
     host: str, version: str, credentials: dict[str, str]
 ) -> dict[str, Any]:
@@ -413,7 +463,8 @@ async def set_datapoint(
             local_key=credentials["local_key"],
             version=float(version),
         )
-        device.set_socketTimeout(3)
+        # Never resend a control command automatically after an ambiguous ACK.
+        _configure_tuya_client(device)
         response = device.set_value(datapoint, value)
         if isinstance(response, dict) and response.get("Error"):
             raise SmartHomeError("Tuya rejected the requested device command.")

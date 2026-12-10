@@ -31,6 +31,7 @@ let jobOpeningsTotal = 0;
 let jobOpeningsRequestSequence = 0;
 let smartHomeDevice = null;
 let smartHomeStatusInFlight = false;
+let smartHomeStatusAbortController = null;
 let smartHomeCommandInFlight = false;
 let smartHomeDiscoverInFlight = false;
 let smartHomeHue = 0;
@@ -73,38 +74,69 @@ function setChatStatus(label, isError = false) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(`${API}${path}`, {
-    credentials: "same-origin",
-    ...options,
-    headers: {
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      ...options.headers,
-    },
-  });
+  // timeoutMs is an app-only option and must not be forwarded to fetch().
+  const { timeoutMs = 0, signal: externalSignal, ...fetchOptions } = options;
+  const controller = timeoutMs > 0 ? new AbortController() : null;
+  let timeoutHandle = null;
+  let externalAbortHandler = null;
 
-  if (response.status === 401) {
-    showPairing();
-    throw new Error("Your session has expired. Please pair again.");
+  if (controller && externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalAbortHandler = () => controller.abort();
+      externalSignal.addEventListener("abort", externalAbortHandler, { once: true });
+    }
   }
-
-  const text = await response.text();
-  let result = null;
+  if (controller && timeoutMs > 0) {
+    timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+  }
 
   try {
-    result = text ? JSON.parse(text) : null;
-  } catch {
-    result = text;
-  }
+    const response = await fetch(`${API}${path}`, {
+      credentials: "same-origin",
+      ...fetchOptions,
+      ...(controller ? { signal: controller.signal } : (externalSignal ? { signal: externalSignal } : {})),
+      headers: {
+        ...(fetchOptions.body ? { "Content-Type": "application/json" } : {}),
+        ...fetchOptions.headers,
+      },
+    });
 
-  if (!response.ok) {
-    throw new Error(
-      result?.detail ||
-        result?.message ||
-        `Request failed (${response.status})`,
-    );
-  }
+    if (response.status === 401) {
+      showPairing();
+      throw new Error("Your session has expired. Please pair again.");
+    }
 
-  return result;
+    const text = await response.text();
+    let result = null;
+
+    try {
+      result = text ? JSON.parse(text) : null;
+    } catch {
+      result = text;
+    }
+
+    if (!response.ok) {
+      throw new Error(
+        result?.detail ||
+          result?.message ||
+          `Request failed (${response.status})`,
+      );
+    }
+
+    return result;
+  } catch (error) {
+    if (controller?.signal.aborted && !externalSignal?.aborted) {
+      throw new Error(`Request timed out after ${Math.ceil(timeoutMs / 1000)} seconds. Retry discovery.`);
+    }
+    throw error;
+  } finally {
+    if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+    if (controller && externalSignal && externalAbortHandler) {
+      externalSignal.removeEventListener("abort", externalAbortHandler);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -489,30 +521,48 @@ async function refreshSmartHomeStatus() {
   if (!smartHomeDevice?.device_id) return loadSmartHomeDevices();
   smartHomeStatusInFlight = true;
   const button = $("refreshSmartHomeButton");
+  const controller = new AbortController();
+  smartHomeStatusAbortController = controller;
   button.disabled = true;
   try {
-    const result = await api(`/smart-home/devices/${encodeURIComponent(smartHomeDevice.device_id)}/status`);
+    const result = await api(
+      `/smart-home/devices/${encodeURIComponent(smartHomeDevice.device_id)}/status`,
+      { signal: controller.signal, timeoutMs: 22000 },
+    );
     smartHomeDevice = result.device || smartHomeDevice;
     updateSmartHomeStatus(result.status);
     $("smartHomeDeviceMeta").textContent = `Online · ${smartHomeDevice.ip_address || "local network"}`;
     setSmartHomeMessage("Status received from the bulb.");
   } catch (error) {
-    setSmartHomeMessage(error.message, true);
+    // A Discover click intentionally aborts this request; don't overwrite its UI.
+    if (error.name !== "AbortError") setSmartHomeMessage(error.message, true);
   } finally {
-    smartHomeStatusInFlight = false;
-    button.disabled = false;
+    if (smartHomeStatusAbortController === controller) {
+      smartHomeStatusAbortController = null;
+      smartHomeStatusInFlight = false;
+      button.disabled = false;
+    }
   }
 }
 
 async function discoverSmartHomeDevice() {
-  if (smartHomeStatusInFlight || smartHomeCommandInFlight || smartHomeDiscoverInFlight) return;
+  // Allow Discover to recover from a status fetch that is already hanging.
+  if (smartHomeStatusAbortController) {
+    smartHomeStatusAbortController.abort();
+    smartHomeStatusAbortController = null;
+    smartHomeStatusInFlight = false;
+  }
+  if (smartHomeCommandInFlight || smartHomeDiscoverInFlight) return;
   smartHomeDiscoverInFlight = true;
   const button = $("discoverSmartHomeButton");
   button.disabled = true;
   $("refreshSmartHomeButton").disabled = true;
-  setSmartHomeMessage("Searching the local network for your Wipro bulb…");
+  setSmartHomeMessage("Searching for your Wipro bulb…");
   try {
-    const result = await api("/smart-home/discover", { method: "POST" });
+    const result = await api("/smart-home/discover", {
+      method: "POST",
+      timeoutMs: 25000,
+    });
     smartHomeDevice = result.device;
     $("smartHomeDevicePanel").classList.remove("hidden");
     $("smartHomeDeviceName").textContent = smartHomeDevice.name || "Wipro Smart Bulb";
@@ -549,6 +599,7 @@ async function sendSmartHomeCommand(command, value) {
     const result = await api(`/smart-home/devices/${encodeURIComponent(smartHomeDevice.device_id)}/commands`, {
       method: "POST",
       body: JSON.stringify({ command, value }),
+      timeoutMs: 25000,
     });
     if (result.device_status) {
       updateSmartHomeStatus(result.device_status);

@@ -111,6 +111,8 @@ class Settings(BaseSettings):
     smart_home_credentials_file: Path | None = None
     # Stable Wi-Fi hardware address used to rediscover the bulb after DHCP changes.
     smart_home_device_mac: str | None = None
+    # Hard deadline for each discovery operation (including protocol probes).
+    smart_home_discovery_timeout_seconds: int = Field(default=18, ge=5, le=60)
     smart_home_scan_timeout_seconds: int = Field(default=2, ge=1, le=5)
     smart_home_scan_concurrency: int = Field(default=32, ge=1, le=64)
 

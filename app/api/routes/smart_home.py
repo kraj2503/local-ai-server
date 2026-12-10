@@ -13,6 +13,7 @@ from app.db.models.smart_home_device import SmartHomeDevice
 from app.db.session import get_db_session
 from app.smart_home.tuya_lan import (
     SmartHomeError,
+    SmartHomeTimeoutError,
     discover_device,
     load_credentials,
     read_status,
@@ -108,6 +109,8 @@ async def discover(
             session, credentials["device_id"], credentials["name"],
             ip, version,
         )
+    except SmartHomeTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
     except SmartHomeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"device": _device_payload(device), "status": status}
@@ -139,6 +142,12 @@ async def device_status(
             raise SmartHomeError(
                 "The requested registry device does not match the configured bulb."
             )
+    except SmartHomeTimeoutError as exc:
+        device = await session.get(SmartHomeDevice, device_id)
+        if device is not None:
+            device.is_online = False
+            await session.commit()
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
     except SmartHomeError as exc:
         device = await session.get(SmartHomeDevice, device_id)
         if device is not None:
@@ -220,6 +229,12 @@ async def command_device(
         except SmartHomeError as exc:
             status = None
             readback_error = str(exc)
+    except SmartHomeTimeoutError as exc:
+        device = await session.get(SmartHomeDevice, device_id)
+        if device is not None:
+            device.is_online = False
+            await session.commit()
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
     except SmartHomeError as exc:
         device = await session.get(SmartHomeDevice, device_id)
         if device is not None:
