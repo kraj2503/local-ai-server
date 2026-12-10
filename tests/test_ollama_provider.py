@@ -10,11 +10,13 @@ from app.providers.ollama import OllamaProvider
 
 class FakeChatOllama:
     response = None
+    last_kwargs = None
     chunks = []
     stream_error = None
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
+        type(self).last_kwargs = kwargs
 
     async def ainvoke(self, messages):
         if isinstance(self.response, Exception):
@@ -183,3 +185,28 @@ def test_generate_rejects_empty_answer(provider):
                 temperature=0.2,
             )
         )
+
+
+def test_generate_uses_per_call_context_override(provider):
+    FakeChatOllama.response = SimpleNamespace(
+        content="structured result",
+        response_metadata={"done_reason": "stop"},
+    )
+
+    result = asyncio.run(
+        provider.generate(
+            [],
+            model="qwen3.5:4b",
+            temperature=0.0,
+            reasoning=False,
+            num_predict=384,
+            num_ctx=8192,
+        )
+    )
+
+    assert result == "structured result"
+    assert FakeChatOllama.last_kwargs["num_ctx"] == 8192
+    assert FakeChatOllama.last_kwargs["num_predict"] == 384
+    # The per-call override must not mutate the model's normal context default.
+    assert provider._get_context_length("qwen3.5:4b") == 100_000
+

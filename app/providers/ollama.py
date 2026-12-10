@@ -18,13 +18,14 @@ class OllamaProvider:
         temperature: float,
         reasoning: bool | str,
         num_predict: int | None = None,
+        num_ctx: int | None = None,
     ) -> ChatOllama:
         return ChatOllama(
             base_url=self.base_url,
             model=model,
             temperature=temperature,
             reasoning=reasoning,
-            num_ctx=self._get_context_length(model),
+            num_ctx=num_ctx if num_ctx is not None else self._get_context_length(model),
             num_predict=(
                 num_predict if num_predict is not None else self.settings.num_predict
             ),
@@ -81,11 +82,12 @@ class OllamaProvider:
         temperature: float,
         reasoning: bool | str | None = None,
         num_predict: int | None = None,
+        num_ctx: int | None = None,
     ) -> str:
         selected_reasoning = (
             reasoning if reasoning is not None else self._get_reasoning(model)
         )
-        llm = self._get_model(model, temperature, selected_reasoning, num_predict)
+        llm = self._get_model(model, temperature, selected_reasoning, num_predict, num_ctx)
 
         try:
             response = await llm.ainvoke(messages)

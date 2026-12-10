@@ -153,6 +153,7 @@ async def extract_with_local_ollama_detailed(
     source_text: str,
     search_title: str,
     timeout_seconds: int = 90,
+    context_tokens: int = 8192,
 ) -> LLMExtractionOutcome:
     """
     Extract vacancy fields using local Ollama.
@@ -226,6 +227,7 @@ async def extract_with_local_ollama_detailed(
                 temperature=0.0,
                 reasoning=False,
                 num_predict=384,
+                num_ctx=context_tokens,
             ),
             timeout=timeout_seconds,
         )
@@ -354,6 +356,7 @@ async def extract_with_local_ollama(
     source_text: str,
     search_title: str,
     timeout_seconds: int = 90,
+    context_tokens: int = 8192,
 ) -> dict[str, Any] | None:
     """
     Backward-compatible wrapper.
@@ -366,6 +369,7 @@ async def extract_with_local_ollama(
         source_text=source_text,
         search_title=search_title,
         timeout_seconds=timeout_seconds,
+        context_tokens=context_tokens,
     )
 
     return outcome.fields

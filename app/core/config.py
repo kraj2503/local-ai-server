@@ -98,6 +98,9 @@ class Settings(BaseSettings):
     job_discovery_llm_model: str = "qwen3.5:4b"
     job_discovery_llm_max_pages: int = Field(default=10, ge=0, le=40)
     job_discovery_llm_timeout_seconds: int = Field(default=90, ge=10, le=180)
+    # Keep extraction context modest for local GPUs; other Ollama tasks retain model defaults.
+    job_discovery_llm_context_tokens: int = Field(default=8192, ge=2048, le=32768)
+    job_discovery_llm_timeout_circuit_breaker_threshold: int = Field(default=2, ge=1, le=5)
     job_discovery_hr_research_enabled: bool = True
     job_discovery_hr_company_limit: int = Field(default=5, ge=0, le=15)
     job_discovery_hr_pages_per_company: int = Field(default=2, ge=0, le=3)

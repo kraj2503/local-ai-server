@@ -43,6 +43,33 @@ NAME_ROLE_RE = re.compile(
 )
 
 
+class ConsecutiveTimeoutCircuitBreaker:
+    """Open after a configurable run of consecutive local-LLM timeouts."""
+
+    def __init__(self, threshold: int = 2):
+        if threshold < 1:
+            raise ValueError("Circuit-breaker threshold must be at least one.")
+        self.threshold = threshold
+        self.consecutive_timeouts = 0
+        self.opened = False
+
+    @property
+    def is_open(self) -> bool:
+        return self.opened
+
+    def record(self, status: str) -> bool:
+        if self.opened:
+            return True
+        if status == "timeout":
+            self.consecutive_timeouts += 1
+            if self.consecutive_timeouts >= self.threshold:
+                self.opened = True
+        else:
+            # A non-timeout result breaks the consecutive-timeout streak.
+            self.consecutive_timeouts = 0
+        return self.opened
+
+
 class CareerProfileRequiredError(RuntimeError):
     """Raised when there is not enough verified profile data to search."""
 
@@ -484,6 +511,7 @@ class JobDiscoveryService:
             source_text=parsed[2],
             search_title=str(item.get("title") or parsed[1]),
             timeout_seconds=self.settings.job_discovery_llm_timeout_seconds,
+            context_tokens=self.settings.job_discovery_llm_context_tokens,
         )
         if outcome.fields is None:
             return deterministic, outcome.status
@@ -835,6 +863,9 @@ class JobDiscoveryService:
         duplicate_count = rejected_count = candidate_count = fetch_failed_count = 0
         llm_processed_count = hr_researched_count = rediscovered_count = 0
         llm_attempted_count = 0
+        llm_circuit_breaker = ConsecutiveTimeoutCircuitBreaker(
+            self.settings.job_discovery_llm_timeout_circuit_breaker_threshold
+        )
         llm_failures: dict[str, int] = {}
         errors: list[str] = []
         try:
@@ -973,7 +1004,7 @@ class JobDiscoveryService:
                 if self.settings.job_discovery_llm_enabled else 0
             )
             for item, payload in successful_pages:
-                allow_llm = llm_attempted_count < llm_budget
+                allow_llm = llm_attempted_count < llm_budget and not llm_circuit_breaker.is_open
                 try:
                     extracted, llm_status = await self._extract_candidate(
                         item, payload, allow_llm=allow_llm,
@@ -986,11 +1017,13 @@ class JobDiscoveryService:
                             llm_processed_count += 1
                         else:
                             llm_failures[llm_status] = llm_failures.get(llm_status, 0) + 1
+                        llm_circuit_breaker.record(llm_status)
                 except Exception as exc:
                     logger.exception("Job extraction failed")
                     if allow_llm:
                         llm_attempted_count += 1
                         llm_failures["unexpected_error"] = llm_failures.get("unexpected_error", 0) + 1
+                        llm_circuit_breaker.record("unexpected_error")
                     extracted = None
                 if extracted is None:
                     expired_marker = detect_expired_marker(payload)
@@ -1044,6 +1077,13 @@ class JobDiscoveryService:
                 profile_revision=profile_row.revision,
             )
 
+            if llm_circuit_breaker.is_open:
+                errors.append(
+                    "Local Ollama extraction circuit breaker: opened after "
+                    f"{llm_circuit_breaker.threshold} consecutive timeouts; "
+                    "remaining LLM attempts skipped for this run."
+                )
+
             if llm_attempted_count and llm_failures:
                 failure_summary = ", ".join(
                     f"{status}={count}" for status, count in sorted(llm_failures.items())
@@ -1094,6 +1134,7 @@ class JobDiscoveryService:
             # supplementary. Keep their details in run.errors for visibility.
             optional_warning_prefixes = (
                 "Local Ollama extraction:",
+                "Local Ollama extraction circuit breaker:",
                 "Local Ollama extraction was enabled,",
                 "HR research failed for ",
                 "Public HR contact research failed",
