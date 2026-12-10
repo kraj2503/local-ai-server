@@ -106,7 +106,7 @@ async def test_detailed_local_extraction_uses_bounded_non_reasoning_generation()
     assert outcome.status == "success"
     assert len(provider.calls) == 1
     assert provider.calls[0]["reasoning"] is False
-    assert provider.calls[0]["num_predict"] == 512
+    assert provider.calls[0]["num_predict"] == 384
     assert provider.calls[0]["temperature"] == 0.0
 
 
