@@ -1043,7 +1043,21 @@ class JobDiscoveryService:
             run.rediscovered_count = rediscovered_count
             run.errors = errors[:100]
             saved = inserted_count + updated_count + duplicate_count
-            run.status = "partial" if errors and saved else ("failed" if errors and not saved else "completed")
+            # Optional enrichment stages (LLM-assisted extraction and recruiter
+            # research) may fail without making vacancy discovery incomplete:
+            # deterministic extraction remains the fallback and HR research is
+            # supplementary. Keep their details in run.errors for visibility.
+            optional_warning_prefixes = (
+                "Local Ollama extraction:",
+                "Local Ollama extraction was enabled,",
+                "HR research failed for ",
+                "Public HR contact research failed",
+            )
+            has_core_errors = any(
+                not str(error).startswith(optional_warning_prefixes)
+                for error in errors
+            )
+            run.status = "partial" if has_core_errors and saved else ("failed" if has_core_errors and not saved else "completed")
             run.finished_at = datetime.now(timezone.utc)
             await self.session.commit()
             await self.session.refresh(run)

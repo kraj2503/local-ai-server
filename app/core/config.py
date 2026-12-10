@@ -21,6 +21,15 @@ class Settings(BaseSettings):
 
     database_url: SecretStr | None = None
 
+    # Per-run Excel report delivery through Gmail SMTP.
+    job_report_email_enabled: bool = False
+    job_report_email_to: str | None = None
+    gmail_smtp_host: str = "smtp.gmail.com"
+    gmail_smtp_port: int = Field(default=587, ge=1, le=65535)
+    gmail_smtp_username: str | None = None
+    gmail_smtp_app_password: SecretStr | None = None
+    gmail_smtp_from_name: str = "Home AI Job Assistant"
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )

@@ -2,6 +2,7 @@ from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.scheduler.registry import task_registry
 from app.job_assistant.discovery_service import JobDiscoveryService
+from app.job_assistant.reporting import deliver_discovery_report
 
 
 @task_registry.register("job_discovery")
@@ -14,6 +15,7 @@ async def run_job_discovery(payload: dict):
             max_candidates=int(max_candidates),
             trigger="scheduled",
         )
+        await deliver_discovery_report(session, result)
         if result.status == "failed":
             details = "; ".join(result.errors or [])
             raise RuntimeError(details or "Scheduled job discovery failed.")

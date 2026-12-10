@@ -16,6 +16,7 @@ from app.db.models.scheduled_job import ScheduledJob
 from app.db.session import get_db_session
 from app.job_assistant.discovery_service import JobDiscoveryService
 from app.job_assistant.discovery_history import calculate_discovery_freshness
+from app.job_assistant.reporting import deliver_discovery_report
 from app.schemas.job_assistant import (
     JobDiscoveryRequest,
     JobDiscoveryRunResponse,
@@ -87,11 +88,13 @@ async def run_job_discovery(
 ):
     verify_same_origin(request)
     try:
-        return await JobDiscoveryService(session).run(
+        result = await JobDiscoveryService(session).run(
             max_candidates=payload.max_candidates,
             max_jobs=payload.max_jobs,
             trigger="manual",
         )
+        await deliver_discovery_report(session, result)
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
