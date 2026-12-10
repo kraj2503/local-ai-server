@@ -26,6 +26,10 @@ from app.job_assistant.matching import calculate_job_match
 from app.job_assistant.normalization import canonicalize_url
 from app.job_assistant.query_planner import build_job_search_queries
 from app.job_assistant.sources import extract_funded_company, fetch_public_job_feeds
+from app.job_assistant.job_board_parsers import (
+    build_job_board_candidates_from_listing_pages,
+    is_job_board_listing_url,
+)
 from app.job_assistant.source_health import cooldown_remaining, is_persistable_source_failure, mark_source_failure, mark_source_success
 from app.providers.ollama import OllamaProvider
 from app.schemas.career_profile import CareerProfileData
@@ -395,6 +399,56 @@ class JobDiscoveryService:
             return item, payload, f"fetch_error:{detail[:120]}"
         mark_source_success(host)
         return item, payload, None
+
+    async def _fetch_candidates(
+        self, candidates: list[dict[str, Any]],
+    ) -> tuple[list[tuple[dict[str, Any], str]], int, int, list[str]]:
+        """Fetch a candidate batch using the same SSRF, cooldown and source-health path."""
+        if not candidates:
+            return [], 0, 0, []
+        semaphore = asyncio.Semaphore(self.settings.job_discovery_fetch_concurrency)
+        results = await asyncio.gather(
+            *(self._fetch_candidate(item, semaphore) for item in candidates),
+            return_exceptions=True,
+        )
+        successful_pages: list[tuple[dict[str, Any], str]] = []
+        fetched = failed = 0
+        errors: list[str] = []
+        for result in results:
+            if isinstance(result, BaseException):
+                failed += 1
+                errors.append(f"Fetch worker failed: {type(result).__name__}.")
+                continue
+            item, payload, fetch_error = result
+            try:
+                host = (urlsplit(str(item.get("url") or "")).hostname or "").casefold()
+            except ValueError:
+                host = ""
+            if fetch_error and is_persistable_source_failure(fetch_error):
+                await self._record_source_health(
+                    host,
+                    failure_category=fetch_error.split(":", 1)[0],
+                    detail=fetch_error,
+                )
+            elif payload and not payload.startswith("Web fetch failed:"):
+                await self._record_source_health(host)
+            if fetch_error:
+                if fetch_error == "http_404_not_found":
+                    await self._mark_existing_listing_unavailable(
+                        str(item.get("url") or ""),
+                        verification_status="expired_http_404",
+                        evidence="The saved vacancy URL returned HTTP 404.",
+                    )
+                if fetch_error not in {
+                    "domain_skipped_after_previous_failure", "domain_in_cooldown",
+                    "duplicate_url_skipped", "domain_blocklisted", "ats_api_domain_blocklisted",
+                }:
+                    failed += 1
+                    errors.append(f"{fetch_error}: {str(item.get('url') or '')[:250]}")
+            if payload and not payload.startswith("Web fetch failed:"):
+                fetched += 1
+                successful_pages.append((item, payload))
+        return successful_pages, fetched, failed, errors
 
     async def _mark_existing_listing_unavailable(
         self,
@@ -945,8 +999,8 @@ class JobDiscoveryService:
                         provider, provider_intervals[provider],
                     )
             await self.session.commit()
-            # Prioritize funded-company follow-ups and profile-filtered structured feeds,
-            # then fill the remaining candidate budget from general web discovery.
+            # Fetch a small number of supported aggregator listing pages first, expand
+            # them into individual vacancy URLs, then send only detail pages to extraction.
             ordered_candidates = funded_job_results + feed_candidates + candidates
             unique_candidates: dict[str, dict[str, Any]] = {}
             for item in ordered_candidates:
@@ -958,46 +1012,48 @@ class JobDiscoveryService:
                 except ValueError:
                     continue
                 unique_candidates.setdefault(canonical_url, item)
-            candidates = list(unique_candidates.values())[:max_candidates]
+
+            all_candidates = list(unique_candidates.values())
+            listing_seeds = [
+                item for item in all_candidates
+                if is_job_board_listing_url(str(item.get("url") or ""))
+            ][:8]
+            direct_candidates = [
+                item for item in all_candidates
+                if not is_job_board_listing_url(str(item.get("url") or ""))
+            ]
+
+            listing_pages, listing_fetched, listing_failed, listing_errors = await self._fetch_candidates(
+                listing_seeds,
+            )
+            errors.extend(listing_errors)
+            expanded_candidates = build_job_board_candidates_from_listing_pages(
+                listing_pages,
+                max_candidates=max_candidates,
+            )
+
+            ordered_job_candidates = funded_job_results + feed_candidates + expanded_candidates + direct_candidates
+            unique_job_candidates: dict[str, dict[str, Any]] = {}
+            for item in ordered_job_candidates:
+                raw_url = item.get("url")
+                if not isinstance(raw_url, str):
+                    continue
+                try:
+                    canonical_url = canonicalize_url(raw_url)
+                except ValueError:
+                    continue
+                unique_job_candidates.setdefault(canonical_url, item)
+            candidates = list(unique_job_candidates.values())[:max_candidates]
             candidate_count = len(candidates)
 
-            fetch_semaphore = asyncio.Semaphore(self.settings.job_discovery_fetch_concurrency)
-            fetch_results = await asyncio.gather(
-                *(self._fetch_candidate(item, fetch_semaphore) for item in candidates),
-                return_exceptions=True,
+            successful_pages, detail_fetched, detail_failed, detail_errors = await self._fetch_candidates(
+                candidates,
             )
-            successful_pages: list[tuple[dict[str, Any], str]] = []
-            for result in fetch_results:
-                if isinstance(result, BaseException):
-                    fetch_failed_count += 1
-                    errors.append(f"Fetch worker failed: {type(result).__name__}.")
-                    continue
-                item, payload, fetch_error = result
-                try:
-                    host = (urlsplit(str(item.get("url") or "")).hostname or "").casefold()
-                except ValueError:
-                    host = ""
-                if fetch_error and is_persistable_source_failure(fetch_error):
-                    await self._record_source_health(
-                        host,
-                        failure_category=fetch_error.split(":", 1)[0],
-                        detail=fetch_error,
-                    )
-                elif payload and not payload.startswith("Web fetch failed:"):
-                    await self._record_source_health(host)
-                if fetch_error:
-                    if fetch_error == "http_404_not_found":
-                        await self._mark_existing_listing_unavailable(
-                            str(item.get("url") or ""),
-                            verification_status="expired_http_404",
-                            evidence="The saved vacancy URL returned HTTP 404.",
-                        )
-                    if fetch_error not in {"domain_skipped_after_previous_failure", "domain_in_cooldown", "duplicate_url_skipped", "domain_blocklisted", "ats_api_domain_blocklisted"}:
-                        fetch_failed_count += 1
-                        errors.append(f"{fetch_error}: {str(item.get('url') or '')[:250]}")
-                if payload and not payload.startswith("Web fetch failed:"):
-                    fetched_count += 1
-                    successful_pages.append((item, payload))
+            # fetched_count includes listing pages as well as individual vacancy pages;
+            # candidate_count deliberately counts individual vacancy URLs only.
+            fetched_count = listing_fetched + detail_fetched
+            fetch_failed_count = listing_failed + detail_failed
+            errors.extend(detail_errors)
 
             llm_budget = (
                 self.settings.job_discovery_llm_max_pages

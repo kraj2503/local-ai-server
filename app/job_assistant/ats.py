@@ -48,6 +48,7 @@ JOB_BOARD_HOSTS = {
     "indeed.com", "in.indeed.com", "simplyhired.co.in", "simplyhired.com",
     "instahyre.com", "naukri.com", "wellfound.com", "linkedin.com",
     "foundit.in", "glassdoor.co.in", "glassdoor.com",
+    "remoterocketship.com", "dailyremote.com", "hirify.me",
 }
 
 

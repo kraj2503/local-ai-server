@@ -90,10 +90,15 @@ def build_smart_home_tools(session, settings):
     """Build request-scoped tools; discover and register the configured bulb."""
 
     async def _ensure_registered_device():
-        credentials = load_credentials(settings.smart_home_credentials_file)
+        credentials = load_credentials(
+            settings.smart_home_credentials_file,
+            mac_address=getattr(settings, "smart_home_device_mac", None),
+        )
         device = await session.get(SmartHomeDevice, credentials["device_id"])
         ip, version, status, _ = await discover_device(
-            settings, last_ip=device.last_ip if device else None
+            settings,
+            last_ip=device.last_ip if device else None,
+            last_version=device.protocol_version if device else None,
         )
         now = datetime.now(timezone.utc)
         if device is None:
@@ -135,7 +140,10 @@ def build_smart_home_tools(session, settings):
             return f"Could not discover/register the configured smart-home device: {exc}"
 
     async def _registered_device(device_id: str):
-        credentials = load_credentials(settings.smart_home_credentials_file)
+        credentials = load_credentials(
+            settings.smart_home_credentials_file,
+            mac_address=getattr(settings, "smart_home_device_mac", None),
+        )
         if credentials["device_id"] != device_id:
             raise SmartHomeError(
                 "The requested device does not match the configured local credentials."
@@ -147,7 +155,9 @@ def build_smart_home_tools(session, settings):
 
     async def _read_registered(device, credentials):
         ip, version, status, _ = await discover_device(
-            settings, last_ip=device.last_ip
+            settings,
+            last_ip=device.last_ip,
+            last_version=device.protocol_version,
         )
         device.last_ip = ip
         device.protocol_version = version
@@ -202,7 +212,9 @@ def build_smart_home_tools(session, settings):
         try:
             device, credentials = await _registered_device(device_id)
             ip, version, before, _ = await discover_device(
-                settings, last_ip=device.last_ip
+                settings,
+                last_ip=device.last_ip,
+                last_version=device.protocol_version,
             )
 
             if command == "color":

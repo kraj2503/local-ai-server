@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from app.job_assistant.normalization import canonicalize_url, make_identity_key, sha256_text
 from app.job_assistant.ats import identify_ats, identify_source_type, looks_like_search_or_category_url
+from app.job_assistant.job_board_parsers import parse_job_board_metadata
 
 # A deliberately bounded taxonomy. A skill is recorded only when its literal
 # name/alias appears in the retrieved job text; no LLM-inferred skills are stored.
@@ -237,7 +238,9 @@ def extract_job_fields(
     fetched_url, fetched_title, description = parsed
     ats_api_verified = any(line.startswith("ATS API verified:") for line in fetched_payload.splitlines()[:8])
     feed_verified = any(line.startswith("Content type: Job feed") for line in fetched_payload.splitlines()[:8])
-    title = str((fetched_title if ats_api_verified else search_result.get("title")) or fetched_title or "").strip()
+    board_metadata = parse_job_board_metadata(fetched_payload)
+    board_detail_verified = bool(board_metadata and board_metadata.get("page_type") == "detail")
+    title = str((fetched_title if ats_api_verified or board_detail_verified else search_result.get("title")) or fetched_title or "").strip()
     if not title or not description or len(description) < (160 if feed_verified else 250):
         return None
     if looks_like_job_category_page(title, description):
@@ -326,7 +329,7 @@ def extract_job_fields(
     )
     if llm_fields and isinstance(llm_fields.get("requisition_id"), str):
         requisition_id = llm_fields["requisition_id"][:150]
-    posted_raw = search_result.get("published_date")
+    posted_raw = search_result.get("published_date") or (board_metadata or {}).get("posted_at")
     posted_at = None
     if isinstance(posted_raw, str) and posted_raw.strip():
         try:
@@ -350,7 +353,7 @@ def extract_job_fields(
         requisition_id=requisition_id,
     )
     application_url = canonical_url
-    candidate_apply_url = search_result.get("application_url")
+    candidate_apply_url = search_result.get("application_url") or (board_metadata or {}).get("application_url")
     if isinstance(candidate_apply_url, str):
         try:
             validated_apply_url = canonicalize_url(candidate_apply_url)
@@ -358,8 +361,8 @@ def extract_job_fields(
                 application_url = candidate_apply_url[:2000]
         except ValueError:
             pass
-    source_name = search_result.get("source_name")
-    source_type = search_result.get("source_type")
+    source_name = search_result.get("source_name") or (board_metadata or {}).get("provider_name")
+    source_type = search_result.get("source_type") or ("job_board" if board_detail_verified else identify_source_type(canonical_url))
     return {
         "canonical_url": canonical_url,
         "application_url": application_url,

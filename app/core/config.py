@@ -109,6 +109,8 @@ class Settings(BaseSettings):
     # never copy the local key into the database or browser configuration.
     smart_home_enabled: bool = True
     smart_home_credentials_file: Path | None = None
+    # Stable Wi-Fi hardware address used to rediscover the bulb after DHCP changes.
+    smart_home_device_mac: str | None = None
     smart_home_scan_timeout_seconds: int = Field(default=2, ge=1, le=5)
     smart_home_scan_concurrency: int = Field(default=32, ge=1, le=64)
 

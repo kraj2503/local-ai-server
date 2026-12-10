@@ -1,5 +1,6 @@
 import asyncio
 import ipaddress
+import json
 import socket
 import ssl
 from io import BytesIO
@@ -8,6 +9,11 @@ from urllib.parse import urljoin, urlsplit
 import aiohttp
 from aiohttp.abc import AbstractResolver
 from bs4 import BeautifulSoup
+
+from app.job_assistant.job_board_parsers import (
+    analyze_job_board_page,
+    format_job_board_detail_text,
+)
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
@@ -269,12 +275,31 @@ def build_web_fetch_tool(
                 )
 
             title, text = extract_html(content)
+            board_metadata = analyze_job_board_page(content, current_url)
+            if board_metadata:
+                title = str(board_metadata.get("title") or title)[:500]
+                structured_text = format_job_board_detail_text(board_metadata)
+                if structured_text:
+                    text = f"{structured_text}\n\n{text}"
+                public_metadata = {
+                    key: value for key, value in board_metadata.items()
+                    if not key.startswith("_")
+                }
+                metadata_line = "Job board metadata: " + json.dumps(
+                    public_metadata, ensure_ascii=False, separators=(",", ":")
+                )
+            else:
+                metadata_line = None
 
-            return (
-                f"Source URL: {current_url}\n"
-                f"Content type: HTML\n"
-                f"Title: {title}\n\n"
-                f"{text or 'No readable page text found.'}"
+            header = [
+                f"Source URL: {current_url}",
+                "Content type: HTML",
+                f"Title: {title}",
+            ]
+            if metadata_line:
+                header.append(metadata_line)
+            return "\n".join(header) + "\n\n" + (
+                text or "No readable page text found."
             )
 
         except asyncio.TimeoutError:

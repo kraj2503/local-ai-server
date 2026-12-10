@@ -92,13 +92,17 @@ async def discover(
     if not settings.smart_home_enabled:
         raise HTTPException(status_code=503, detail="Smart Home is disabled.")
     try:
-        credentials = load_credentials(settings.smart_home_credentials_file)
+        credentials = load_credentials(
+            settings.smart_home_credentials_file,
+            mac_address=settings.smart_home_device_mac,
+        )
         previous = await session.get(SmartHomeDevice, credentials["device_id"])
         previous_ip = previous.last_ip if previous else None
+        previous_version = previous.protocol_version if previous else None
         # Release the pooled connection before LAN discovery/authentication.
         await session.close()
         ip, version, status, credentials = await discover_device(
-            settings, last_ip=previous_ip
+            settings, last_ip=previous_ip, last_version=previous_version
         )
         device = await _get_or_create_registry_entry(
             session, credentials["device_id"], credentials["name"],
@@ -126,8 +130,15 @@ async def device_status(
     await session.close()
 
     try:
-        credentials = load_credentials(settings.smart_home_credentials_file)
-        status = await read_status(ip, version, credentials)
+        # Resolve again on every status request; last_ip is only a cache and may
+        # have expired after the router assigned a new DHCP lease.
+        ip, version, status, credentials = await discover_device(
+            settings, last_ip=ip, last_version=version
+        )
+        if credentials["device_id"] != device_id:
+            raise SmartHomeError(
+                "The requested registry device does not match the configured bulb."
+            )
     except SmartHomeError as exc:
         device = await session.get(SmartHomeDevice, device_id)
         if device is not None:
@@ -182,7 +193,15 @@ async def command_device(
     await session.close()
 
     try:
-        credentials = load_credentials(settings.smart_home_credentials_file)
+        # Re-resolve before every write. This repairs a stale registry IP after
+        # DHCP changes without requiring the user to rediscover manually.
+        ip, version, _, credentials = await discover_device(
+            settings, last_ip=ip, last_version=version
+        )
+        if credentials["device_id"] != device_id:
+            raise SmartHomeError(
+                "The requested registry device does not match the configured bulb."
+            )
         if payload.command == "color":
             # Tuya colour mode must be selected before colour_data_v2.
             await set_datapoint(ip, version, credentials, "21", 1)
@@ -211,6 +230,8 @@ async def command_device(
     device = await session.get(SmartHomeDevice, device_id)
     if device is None:
         raise HTTPException(status_code=404, detail="Device not registered.")
+    device.last_ip = ip
+    device.protocol_version = version
     device.is_online = True
     device.last_seen_at = datetime.now(timezone.utc)
     await session.commit()
