@@ -112,37 +112,77 @@ def test_worker_retries_initial_recovery_failure_without_crashing():
     assert worker.recovery_attempts == 2
 
 
-def test_real_lualatex_artifact_is_one_page_and_text_selectable_when_available(tmp_path, monkeypatch):
+def test_real_lualatex_artifact_is_multipage_a4_and_preserves_all_source_text(tmp_path, monkeypatch):
     import shutil
     from types import SimpleNamespace
     import pytest
+    from pypdf import PdfReader
     import app.services.latex_resume_service as latex_service
 
     if not shutil.which("lualatex"):
         pytest.skip("LuaLaTeX is not installed in this test environment.")
+
     monkeypatch.setattr(latex_service, "get_settings", lambda: SimpleNamespace(
         resume_latex_engine="lualatex", resume_latex_timeout_seconds=75,
     ))
+
+    achievements = [
+        f"Verified achievement {i:02d}: designed and implemented a substantial backend service "
+        f"with documented operational behaviour, reliable data processing and measurable "
+        f"engineering responsibilities. Unique reference SOURCEFACT{i:02d}."
+        for i in range(1, 61)
+    ]
+    master_only_fact = (
+        "MASTER RESUME UNIQUE FACT: independently maintained a legacy integration "
+        "with documented compatibility requirements."
+    )
+
     profile = {
         "personal": {"full_name": "Jordan Example", "email": "jordan@example.com"},
         "professional_headline": "Software Engineer",
+        "professional_summary": "Experienced software engineer building backend systems.",
         "skills": ["Python", "FastAPI"],
         "work_experience": [{
             "company": "Example Ltd", "title": "Technology Developer",
             "start_date": "2024-07-01", "is_current": True,
-            "achievements": ["Built a verified internal API using Python."],
+            "achievements": achievements,
             "technologies": ["Python", "FastAPI", "AWS"],
         }],
         "education": [{"institution": "Example University", "degree": "BSc Computer Science"}],
+        "master_resume_text": master_only_fact,
     }
-    artifact = latex_service.generate_one_page_resume(
+
+    artifact = latex_service.generate_multi_page_resume(
         profile,
-        {"title": "Python Backend Engineer", "description": "Python, FastAPI, AWS", "required_skills": ["Python", "FastAPI"]},
+        {
+            "title": "Python Backend Engineer",
+            "description": "Python, FastAPI, AWS",
+            "required_skills": ["Python", "FastAPI"],
+        },
         tmp_path / "resume",
     )
-    assert artifact.page_count == 1
+
+    reader = PdfReader(str(artifact.pdf_path), strict=True)
+    extracted_pages = [page.extract_text() or "" for page in reader.pages]
+    extracted_text = "\n".join(extracted_pages)
+
+    assert artifact.page_count > 1
+    assert len(reader.pages) == artifact.page_count
+
+    for page in reader.pages:
+        media = page.mediabox
+        assert abs(float(media.width) - 595.2756) <= 1.5
+        assert abs(float(media.height) - 841.8898) <= 1.5
+
     assert artifact.ats_validation["paper"].startswith("A4")
     assert artifact.ats_validation["selectable_text"] is True
-    assert artifact.ats_validation["font_size"] in {"10pt", "9.5pt", "9pt"}
+    assert artifact.ats_validation["font_size"] == "10pt"
     assert artifact.ats_validation["candidate_name_extracted"] is True
     assert artifact.ats_validation["contact_email_extracted"] is True
+
+    assert "Jordan Example" in extracted_text
+    assert "jordan@example.com" in extracted_text
+    assert master_only_fact in extracted_text
+
+    for i in (1, 30, 60):
+        assert f"SOURCEFACT{i:02d}" in extracted_text

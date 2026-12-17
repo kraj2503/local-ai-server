@@ -16,7 +16,7 @@ from app.core.config import get_settings
 
 
 class ResumeGenerationError(RuntimeError):
-    """The verified profile could not be rendered into a validated one-page PDF."""
+    """The verified profile could not be rendered into a validated A4 PDF."""
 
 
 @dataclass(frozen=True)
@@ -129,8 +129,7 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
                     seen_skills.add(candidate.casefold())
     # Skills are selected and ordered by overlap; the source wording is unchanged.
     skills = sorted(enumerate(skills), key=lambda pair: (-_relevance(pair[1], job_tokens), pair[0]))
-    selected_skills = [skill for _, skill in skills[:22]]
-    omitted.extend(f"Skill: {skill}" for _, skill in skills[22:])
+    selected_skills = [skill for _, skill in skills]
 
     def build_experience(label: str, source_key: str, limit: int | None = None) -> None:
         entries = list(profile.get(source_key) or [])
@@ -171,14 +170,11 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
                 evidence_items.insert(0, summary_text)
             # Keep source wording verbatim. Rank evidence, never generate or inflate it.
             evidence_items = sorted(enumerate(evidence_items), key=lambda pair: (-_relevance(pair[1], job_tokens), pair[0]))
-            for _, evidence in evidence_items[:2]:
+            for _, evidence in evidence_items:
                 lines.append(evidence)
-            for _, evidence in evidence_items[2:]:
-                omitted.append(f"{label} evidence: {evidence[:100]}")
             technologies = [str(x).strip() for x in (entry.get("technologies") or []) if str(x).strip()]
             if technologies:
-                lines.append("Technologies: " + ", ".join(technologies[:8]))
-                omitted.extend(f"Technology: {x}" for x in technologies[8:])
+                lines.append("Technologies: " + ", ".join(technologies))
             project_url = str(entry.get("url") or "").strip() if label == "Projects" else ""
             if project_url:
                 lines.append("Project URL: " + project_url)
@@ -186,9 +182,9 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
             sections.append((label, lines))
 
     # Work experience has priority over projects and internships.
-    build_experience("Experience", "work_experience", limit=5)
-    build_experience("Projects", "projects", limit=3)
-    build_experience("Internships", "internships", limit=1)
+    build_experience("Experience", "work_experience")
+    build_experience("Projects", "projects")
+    build_experience("Internships", "internships")
     if selected_skills:
         sections.append(("Skills", ["  |  ".join(selected_skills)]))
 
@@ -228,12 +224,27 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
         if label:
             certifications.append(" — ".join(part for part in (label, suffix) if part))
     if certifications:
-        sections.append(("Certifications", certifications[:5]))
-        omitted.extend(f"Certification: {x}" for x in certifications[5:])
+        sections.append(("Certifications", certifications))
 
     languages = [str(x).strip() for x in (profile.get("languages") or []) if str(x).strip()]
     if languages:
         sections.append(("Languages", [", ".join(languages)]))
+
+    source_text = str(profile.get("master_resume_text") or "").strip()
+    if source_text:
+        existing_exact = {
+            line.strip().casefold()
+            for _, lines in sections
+            for line in lines
+            if line.strip()
+        }
+        additional = []
+        for paragraph in re.split(r"\n\s*\n", source_text):
+            paragraph = paragraph.strip()
+            if paragraph and paragraph.casefold() not in existing_exact:
+                additional.append(paragraph)
+        if additional:
+            sections.append(("Additional Verified Details", additional))
 
     if len(sections) <= 1:
         raise ResumeGenerationError("The verified profile does not contain enough structured experience, skills or education to create a resume. Add the missing facts; Home AI will not invent them.")
@@ -241,7 +252,7 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
 
 
 def render_latex(sections: list[tuple[str, list[str]]], *, font_size: str = "10pt", compact: bool = False) -> str:
-    if font_size not in {"10pt", "9.5pt", "9pt"}:
+    if font_size != "10pt":
         raise ValueError("Unsupported resume font size.")
     top = "0.45in" if compact else "0.55in"
     bottom = "0.45in" if compact else "0.55in"
@@ -335,7 +346,7 @@ def _compact_sections(
     return compacted, all_omitted
 
 
-def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], output_dir: Path) -> ResumeArtifact:
+def generate_multi_page_resume(profile: dict[str, Any], job: dict[str, Any], output_dir: Path) -> ResumeArtifact:
     settings = get_settings()
     engine = shutil.which(settings.resume_latex_engine)
     if not engine:
@@ -349,12 +360,7 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
             pass
 
     # Escalate compression only as needed. Text remains verbatim; omitted facts are disclosed.
-    attempts = [
-        ("10pt", False, {}),
-        ("9.5pt", True, {"max_skills": 18}),
-        ("9pt", True, {"max_skills": 14}),
-        ("9pt", True, {"max_skills": 10, "drop_summary": True}),
-    ]
+    attempts = [("10pt", False, {})]
     last_issue = ""
     chosen_omitted: list[str] = []
     with tempfile.TemporaryDirectory(prefix="latex-build-", dir=str(output_dir)) as temp:
@@ -371,14 +377,15 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
                 pdf_path, _ = _compile_once(engine, tex_path, settings.resume_latex_timeout_seconds)
                 reader = PdfReader(str(pdf_path), strict=True)
                 page_count = len(reader.pages)
-                if page_count == 1:
-                    media = reader.pages[0].mediabox
-                    page_width_pt = float(media.width)
-                    page_height_pt = float(media.height)
+                if page_count >= 1:
                     expected_a4_width_pt = 595.2756
                     expected_a4_height_pt = 841.8898
-                    if abs(page_width_pt - expected_a4_width_pt) > 1.5 or abs(page_height_pt - expected_a4_height_pt) > 1.5:
-                        raise ResumeGenerationError("Generated PDF page dimensions are not A4 portrait.")
+                    for page in reader.pages:
+                        media = page.mediabox
+                        if abs(float(media.width) - expected_a4_width_pt) > 1.5 or abs(float(media.height) - expected_a4_height_pt) > 1.5:
+                            raise ResumeGenerationError("Generated PDF page dimensions are not A4 portrait.")
+                    page_width_pt = float(reader.pages[0].mediabox.width)
+                    page_height_pt = float(reader.pages[0].mediabox.height)
                     extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
                     if len(extracted.strip()) < 80:
                         raise ResumeGenerationError("Generated PDF has an insufficient selectable text layer.")
@@ -408,7 +415,7 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
                 if index == len(attempts) - 1:
                     raise
         if chosen_pdf is None or chosen_tex is None or selected_layout is None:
-            raise ResumeGenerationError(last_issue or "Could not fit resume on exactly one A4 page without going below 9pt.")
+            raise ResumeGenerationError(last_issue or "Could not compile a valid A4 PDF.")
         final_tex = output_dir / "resume.tex"
         final_pdf = output_dir / "resume.pdf"
         final_tex.write_bytes(chosen_tex.read_bytes())
@@ -438,15 +445,15 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
     name = str((profile.get("personal") or {}).get("full_name") or "").strip()
     email = str((profile.get("personal") or {}).get("email") or "").strip()
     pdf_size = final_pdf.stat().st_size
-    final_media = reader.pages[0].mediabox if page_count == 1 else None
+    final_media = reader.pages[0].mediabox if page_count >= 1 else None
     page_width_pt = float(final_media.width) if final_media is not None else 0.0
     page_height_pt = float(final_media.height) if final_media is not None else 0.0
     is_a4_portrait = (
-        page_count == 1
+        page_count >= 1
         and abs(page_width_pt - 595.2756) <= 1.5
         and abs(page_height_pt - 841.8898) <= 1.5
     )
-    if page_count != 1 or not is_a4_portrait or not name or name.casefold() not in text.casefold():
+    if page_count < 1 or not is_a4_portrait or not name or name.casefold() not in text.casefold():
         final_pdf.unlink(missing_ok=True)
         final_tex.unlink(missing_ok=True)
         raise ResumeGenerationError("Generated PDF failed page-count or candidate-name text-layer validation.")
@@ -476,6 +483,11 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
         "contains_images": False,
         "omitted_evidence_count": len(chosen_omitted),
         "omitted_evidence_preview": chosen_omitted[:12],
-        "layout_note": "A one-page, single-column, text-selectable layout. ATS parsing varies by vendor; no universal pass is guaranteed.",
+        "layout_note": "A multi-page-capable, single-column, text-selectable layout. All verified source facts are retained; ATS parsing varies by vendor.",
     }
     return ResumeArtifact(final_tex, final_pdf, digest, page_count, validation)
+
+
+# Backward-compatible alias for existing V1 callers.
+def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], output_dir: Path) -> ResumeArtifact:
+    return generate_multi_page_resume(profile, job, output_dir)
