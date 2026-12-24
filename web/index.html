@@ -100,6 +100,14 @@
         </button>
 
         <button
+          class="nav-button"
+          data-view="story-studio"
+          type="button"
+        >
+          <span>✧</span> Story Studio
+        </button>
+
+        <button
           id="logoutButton"
           class="text-button nav-logout"
           type="button"
@@ -547,6 +555,133 @@
               </div>
             </div>
             <p class="muted tiny">Colour control uses the Wipro bulb's Tuya colour datapoints. Confirm the result on the physical bulb the first time you use it.</p>
+          </section>
+        </div>
+      </section>
+
+      <!-- Story Studio -->
+      <section id="storyStudioView" class="hidden">
+        <header class="welcome">
+          <div>
+            <div class="eyebrow">HOME AI · CREATIVE WORKSPACE</div>
+            <h1>Story Studio</h1>
+            <p class="muted">Develop stories, episodes, and narration for your animated videos.</p>
+          </div>
+          <span id="storyStudioStatus" class="muted small" role="status">Projects not loaded</span>
+        </header>
+
+        <div class="story-studio-layout">
+          <aside class="story-studio-sidebar panel">
+            <div class="story-studio-section-heading">
+              <div>
+                <div class="eyebrow">WORKSPACE</div>
+                <h2>Projects</h2>
+              </div>
+              <button id="storyNewProjectButton" class="secondary-button" type="button">+ New</button>
+            </div>
+
+            <form id="storyProjectForm" class="story-create-form hidden">
+              <label for="storyProjectTitle">Project title</label>
+              <input id="storyProjectTitle" maxlength="200" required placeholder="e.g. The Mysterious Portal">
+              <label for="storyProjectDescription">Description</label>
+              <textarea id="storyProjectDescription" maxlength="10000" rows="2" placeholder="A short adventure..."></textarea>
+              <div class="story-form-actions">
+                <button class="primary-button" type="submit">Create project</button>
+                <button id="storyCancelProjectButton" class="text-button" type="button">Cancel</button>
+              </div>
+            </form>
+
+            <div id="storyProjectList" class="story-project-list">
+              <div class="empty-state">Loading projects…</div>
+            </div>
+          </aside>
+
+          <section class="story-studio-main">
+            <div id="storyNoProject" class="panel story-empty-panel">
+              <div class="eyebrow">GET STARTED</div>
+              <h2>Select or create a project</h2>
+              <p class="muted">Your stories and episodes will be organized inside projects.</p>
+            </div>
+
+            <div id="storyProjectWorkspace" class="hidden">
+              <header class="panel story-project-header">
+                <div>
+                  <div class="eyebrow">SELECTED PROJECT</div>
+                  <h2 id="storySelectedProjectTitle">Project</h2>
+                  <p id="storySelectedProjectDescription" class="muted small"></p>
+                </div>
+                <button id="storyNewEpisodeButton" class="primary-button" type="button">+ New episode</button>
+                <button id="storyDeleteProjectButton" class="secondary-button" type="button">Delete project</button>
+              </header>
+
+              <form id="storyEpisodeForm" class="panel story-create-form hidden">
+                <label for="storyEpisodeTitle">Episode title</label>
+                <input id="storyEpisodeTitle" maxlength="200" required placeholder="Episode 1">
+                <div class="story-form-actions">
+                  <button class="primary-button" type="submit">Create episode</button>
+                  <button id="storyCancelEpisodeButton" class="text-button" type="button">Cancel</button>
+                </div>
+              </form>
+
+              <div class="story-studio-editor-layout">
+                <aside class="panel story-episode-sidebar">
+                  <div class="eyebrow">EPISODES</div>
+                  <div id="storyEpisodeList" class="story-episode-list">
+                    <div class="empty-state">Select a project.</div>
+                  </div>
+                </aside>
+
+                <section id="storyEpisodeEditor" class="panel story-editor hidden">
+                  <div class="story-editor-heading">
+                    <div>
+                      <div class="eyebrow">EPISODE EDITOR</div>
+                      <h2 id="storyEditorTitle">Episode</h2>
+                    </div>
+                    <span id="storyEpisodeStatus" class="story-status">Draft</span>
+                    <button id="storyDeleteEpisodeButton" class="secondary-button" type="button">Delete episode</button>
+                  </div>
+
+                  <form id="storyEpisodeEditForm">
+                    <div class="profile-field">
+                      <label for="storyEpisodeEditTitle">Episode title</label>
+                      <input id="storyEpisodeEditTitle" maxlength="200" required>
+                    </div>
+                    <div class="profile-field">
+                      <label for="storyEpisodeSynopsis">Synopsis</label>
+                      <textarea id="storyEpisodeSynopsis" rows="3" maxlength="10000" placeholder="What happens in this episode?"></textarea>
+                    </div>
+                    <div class="profile-field">
+                      <label for="storyEpisodeStory">Story / screenplay</label>
+                      <textarea id="storyEpisodeStory" rows="10" maxlength="100000" placeholder="Write the story and scene progression…"></textarea>
+                    </div>
+                    <div class="profile-field">
+                      <label for="storyEpisodeNarration">Narration text</label>
+                      <textarea id="storyEpisodeNarration" rows="7" maxlength="20000" placeholder="Write the narration that Piper will speak…"></textarea>
+                      <span class="muted tiny">Maximum 20,000 characters. Save before generating audio.</span>
+                    </div>
+                    <div class="story-editor-actions">
+                      <button class="primary-button" type="submit">Save episode</button>
+                      <span id="storyEpisodeSaveStatus" class="muted small" role="status"></span>
+                    </div>
+                  </form>
+
+                  <div class="story-narration-panel">
+                    <div>
+                      <div class="eyebrow">PIPER VOICE</div>
+                      <h3>Narration audio</h3>
+                      <p id="storyNarrationInfo" class="muted small">Save narration text to enable generation.</p>
+                    </div>
+                    <button id="storyGenerateNarrationButton" class="secondary-button" type="button" disabled>Generate narration</button>
+                    <audio id="storyNarrationAudio" class="story-audio hidden" controls preload="none"></audio>
+                  </div>
+                </section>
+
+                <div id="storyNoEpisode" class="panel story-empty-panel">
+                  <h2>Select an episode</h2>
+                  <p class="muted">Choose an episode or create one to start writing.</p>
+                </div>
+              </div>
+            </div>
           </section>
         </div>
       </section>

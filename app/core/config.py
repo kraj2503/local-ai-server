@@ -30,6 +30,21 @@ class Settings(BaseSettings):
     gmail_smtp_app_password: SecretStr | None = None
     gmail_smtp_from_name: str = "Home AI Job Assistant"
 
+    # Story Studio voice generation; assets and outputs stay outside the repository.
+    story_studio_piper_executable: Path = Path(
+        "/home/raj/homeai-story-studio/voice/.venv/bin/piper"
+    )
+    story_studio_voice_model: Path = Path(
+        "/home/raj/homeai-story-studio/voice/en_US-lessac-medium.onnx"
+    )
+    story_studio_ffmpeg_binary: str = "ffmpeg"
+    story_studio_voice_output_dir: Path = Path(
+        "/home/raj/homeai-story-studio/voice/generated"
+    )
+    story_studio_voice_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    story_studio_voice_pitch_semitones: float = Field(default=3.0, ge=-12, le=12)
+    story_studio_voice_speed: float = Field(default=1.1, ge=0.5, le=2.0)
+
     # Private resume artefacts; never place these under the public web directory.
     resume_storage_dir: Path = Path("data/private/resumes")
     resume_latex_engine: str = "lualatex"

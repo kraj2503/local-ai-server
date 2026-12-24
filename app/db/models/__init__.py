@@ -19,6 +19,8 @@ from app.db.models.resume_manager import (
 )
 
 __all__ = [
+    "StoryStudioProject",
+    "StoryStudioEpisode",
     "CareerProfile",
     "CareerProfileRevision",
     "JobListing",
@@ -48,3 +50,5 @@ __all__ = [
     "TailoredResume",
     "ResumeApplicationEmail",
 ]
+
+from app.db.models.story_studio import StoryStudioProject, StoryStudioEpisode

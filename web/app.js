@@ -378,6 +378,7 @@ function switchView(view) {
   $("inboxView").classList.toggle("hidden", view !== "inbox");
   $("jobsView").classList.toggle("hidden", view !== "jobs");
   $("smartHomeView").classList.toggle("hidden", view !== "smart-home");
+  $("storyStudioView").classList.toggle("hidden", view !== "story-studio");
 
   document.querySelectorAll(".nav-button").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === view);
@@ -393,6 +394,9 @@ document.querySelectorAll(".nav-button").forEach((button) => {
     }
     if (view === "smart-home") {
       await loadSmartHomeDevices();
+    }
+    if (view === "story-studio") {
+      await loadStoryProjects();
     }
   });
 });
@@ -2893,6 +2897,450 @@ $("installButton").addEventListener("click", async () => {
 
   $("installButton").classList.add("hidden");
 });
+
+
+// ---------------------------------------------------------------------------
+// STORY STUDIO FRONTEND
+// ---------------------------------------------------------------------------
+
+let storyProjects = [];
+let storyEpisodes = [];
+let storySelectedProjectId = null;
+let storySelectedEpisodeId = null;
+let storyProjectsLoaded = false;
+let storyRequestInFlight = false;
+
+function storySetStatus(message, isError = false) {
+  const element = $("storyStudioStatus");
+  element.textContent = message;
+  element.classList.toggle("error", isError);
+}
+
+function storySetBusy(button, busy, busyLabel = "Working…") {
+  if (!button) return;
+  if (busy) {
+    button.dataset.originalLabel = button.textContent;
+    button.textContent = busyLabel;
+    button.disabled = true;
+  } else {
+    button.textContent = button.dataset.originalLabel || button.textContent;
+    button.disabled = false;
+  }
+}
+
+function storyRenderProjects() {
+  const list = $("storyProjectList");
+  list.replaceChildren();
+
+  if (!storyProjects.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "No projects yet. Create your first story.";
+    list.append(empty);
+    return;
+  }
+
+  for (const project of storyProjects) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "story-project-item";
+    button.classList.toggle("active", project.id === storySelectedProjectId);
+
+    const title = document.createElement("strong");
+    title.textContent = project.title;
+    const status = document.createElement("span");
+    status.textContent = project.status || "draft";
+
+    button.append(title, status);
+    button.addEventListener("click", () => selectStoryProject(project.id));
+    list.append(button);
+  }
+}
+
+function storyRenderEpisodes() {
+  const list = $("storyEpisodeList");
+  list.replaceChildren();
+
+  if (!storyEpisodes.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "No episodes yet. Create the first episode.";
+    list.append(empty);
+    return;
+  }
+
+  for (const episode of storyEpisodes) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "story-episode-item";
+    button.classList.toggle("active", episode.id === storySelectedEpisodeId);
+    const title = document.createElement("strong");
+    title.textContent = episode.title;
+    const status = document.createElement("span");
+    status.textContent = episode.status || "draft";
+    button.append(title, status);
+    button.addEventListener("click", () => selectStoryEpisode(episode.id));
+    list.append(button);
+  }
+}
+
+async function loadStoryProjects() {
+  if (storyRequestInFlight) return;
+  storyRequestInFlight = true;
+  storySetStatus("Loading projects…");
+
+  try {
+    storyProjects = await api("/story-studio/projects");
+    storyProjectsLoaded = true;
+    if (!storyProjects.some((item) => item.id === storySelectedProjectId)) {
+      storySelectedProjectId = storyProjects[0]?.id || null;
+      storySelectedEpisodeId = null;
+    }
+    storyRenderProjects();
+
+    if (storySelectedProjectId) {
+      await selectStoryProject(storySelectedProjectId);
+    } else {
+      $("storyNoProject").classList.remove("hidden");
+      $("storyProjectWorkspace").classList.add("hidden");
+      storySetStatus("No projects yet");
+    }
+  } catch (error) {
+    storySetStatus(`Could not load projects: ${error.message}`, true);
+    toast(error.message);
+  } finally {
+    storyRequestInFlight = false;
+  }
+}
+
+async function selectStoryProject(projectId) {
+  storySelectedProjectId = projectId;
+  storySelectedEpisodeId = null;
+  storyRenderProjects();
+
+  const project = storyProjects.find((item) => item.id === projectId);
+  if (!project) return;
+
+  $("storyNoProject").classList.add("hidden");
+  $("storyProjectWorkspace").classList.remove("hidden");
+  $("storySelectedProjectTitle").textContent = project.title;
+  $("storySelectedProjectDescription").textContent = project.description || "";
+  $("storyEpisodeEditor").classList.add("hidden");
+  $("storyNoEpisode").classList.remove("hidden");
+  $("storyNarrationAudio").classList.add("hidden");
+  storySetStatus("Loading episodes…");
+
+  try {
+    storyEpisodes = await api(`/story-studio/projects/${projectId}/episodes`);
+    if (storySelectedProjectId !== projectId) return;
+    storyRenderEpisodes();
+    storySetStatus(`${storyEpisodes.length} episode(s)`);
+    if (storyEpisodes.length) {
+      await selectStoryEpisode(storyEpisodes[0].id);
+    }
+  } catch (error) {
+    storySetStatus(`Could not load episodes: ${error.message}`, true);
+    toast(error.message);
+  }
+}
+
+async function selectStoryEpisode(episodeId) {
+  const episode = storyEpisodes.find((item) => item.id === episodeId);
+  if (!episode) return;
+
+  storySelectedEpisodeId = episodeId;
+  storyRenderEpisodes();
+
+  $("storyEpisodeEditor").classList.remove("hidden");
+  $("storyNoEpisode").classList.add("hidden");
+  $("storyEditorTitle").textContent = episode.title;
+  $("storyEpisodeEditTitle").value = episode.title || "";
+  $("storyEpisodeSynopsis").value = episode.synopsis || "";
+  $("storyEpisodeStory").value = episode.story_text || "";
+  $("storyEpisodeNarration").value = episode.narration_text || "";
+  $("storyEpisodeStatus").textContent = episode.status || "draft";
+  $("storyEpisodeSaveStatus").textContent = "";
+  $("storyNarrationAudio").pause();
+  $("storyNarrationAudio").removeAttribute("src");
+  $("storyNarrationAudio").classList.add("hidden");
+
+  const hasNarration = Boolean(episode.narration_text?.trim());
+  $("storyGenerateNarrationButton").disabled = !hasNarration;
+  $("storyNarrationInfo").textContent = episode.narration_id
+    ? `Generated · ${episode.narration_duration_seconds ?? "?"} seconds · ${episode.narration_sample_rate_hz ?? "?"} Hz`
+    : hasNarration
+      ? "Narration text saved. Ready to generate."
+      : "Save narration text to enable generation.";
+
+  if (episode.narration_id) {
+    const audio = $("storyNarrationAudio");
+    audio.src = `${API}/story-studio/narrations/${episode.narration_id}/final`;
+    audio.classList.remove("hidden");
+  }
+}
+
+$("storyNewProjectButton").addEventListener("click", () => {
+  $("storyProjectForm").classList.toggle("hidden");
+  $("storyProjectTitle").focus();
+});
+
+$("storyCancelProjectButton").addEventListener("click", () => {
+  $("storyProjectForm").classList.add("hidden");
+  $("storyProjectForm").reset();
+});
+
+$("storyProjectForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.submitter;
+  storySetBusy(button, true, "Creating…");
+
+  try {
+    const project = await api("/story-studio/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: $("storyProjectTitle").value.trim(),
+        description: $("storyProjectDescription").value.trim() || null,
+      }),
+    });
+    storyProjects.unshift(project);
+    storySelectedProjectId = project.id;
+    storySelectedEpisodeId = null;
+    $("storyProjectForm").reset();
+    $("storyProjectForm").classList.add("hidden");
+    storyRenderProjects();
+    await selectStoryProject(project.id);
+    toast("Project created.");
+  } catch (error) {
+    toast(`Could not create project: ${error.message}`);
+  } finally {
+    storySetBusy(button, false);
+  }
+});
+
+$("storyNewEpisodeButton").addEventListener("click", () => {
+  $("storyEpisodeForm").classList.toggle("hidden");
+  $("storyEpisodeTitle").focus();
+});
+
+$("storyCancelEpisodeButton").addEventListener("click", () => {
+  $("storyEpisodeForm").classList.add("hidden");
+  $("storyEpisodeForm").reset();
+});
+
+$("storyEpisodeForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.submitter;
+  storySetBusy(button, true, "Creating…");
+
+  try {
+    const episode = await api(
+      `/story-studio/projects/${storySelectedProjectId}/episodes`,
+      {
+        method: "POST",
+        body: JSON.stringify({ title: $("storyEpisodeTitle").value.trim() }),
+      },
+    );
+    storyEpisodes.push(episode);
+    $("storyEpisodeForm").reset();
+    $("storyEpisodeForm").classList.add("hidden");
+    storyRenderEpisodes();
+    await selectStoryEpisode(episode.id);
+    toast("Episode created.");
+  } catch (error) {
+    toast(`Could not create episode: ${error.message}`);
+  } finally {
+    storySetBusy(button, false);
+  }
+});
+
+$("storyEpisodeEditForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!storySelectedEpisodeId) return;
+
+  const button = event.submitter;
+  storySetBusy(button, true, "Saving…");
+  $("storyEpisodeSaveStatus").textContent = "Saving…";
+
+  try {
+    const updated = await api(`/story-studio/episodes/${storySelectedEpisodeId}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        title: $("storyEpisodeEditTitle").value.trim(),
+        synopsis: $("storyEpisodeSynopsis").value,
+        story_text: $("storyEpisodeStory").value,
+        narration_text: $("storyEpisodeNarration").value,
+      }),
+    });
+
+    storyEpisodes = storyEpisodes.map((item) =>
+      item.id === updated.id ? updated : item
+    );
+    $("storyEditorTitle").textContent = updated.title;
+    $("storyEpisodeStatus").textContent = updated.status || "draft";
+    storyRenderEpisodes();
+    $("storyEpisodeSaveStatus").textContent = "Saved.";
+    $("storyGenerateNarrationButton").disabled = !updated.narration_text?.trim();
+    $("storyNarrationInfo").textContent = updated.narration_id
+      ? `Generated · ${updated.narration_duration_seconds ?? "?"} seconds`
+      : updated.narration_text?.trim()
+        ? "Narration text saved. Ready to generate."
+        : "Save narration text to enable generation.";
+    toast("Episode saved.");
+  } catch (error) {
+    $("storyEpisodeSaveStatus").textContent = "Save failed.";
+    toast(`Could not save episode: ${error.message}`);
+  } finally {
+    storySetBusy(button, false);
+  }
+});
+
+$("storyGenerateNarrationButton").addEventListener("click", async () => {
+  if (!storySelectedEpisodeId) return;
+
+  const button = $("storyGenerateNarrationButton");
+  storySetBusy(button, true, "Generating…");
+  $("storyNarrationInfo").textContent = "Generating Piper narration. This may take a little while…";
+
+  try {
+    // Persist the current editor contents before starting generation.
+    const saved = await api(`/story-studio/episodes/${storySelectedEpisodeId}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        title: $("storyEpisodeEditTitle").value.trim(),
+        synopsis: $("storyEpisodeSynopsis").value,
+        story_text: $("storyEpisodeStory").value,
+        narration_text: $("storyEpisodeNarration").value,
+      }),
+    });
+
+    if (!saved.narration_text?.trim()) {
+      throw new Error("Enter narration text before generating audio.");
+    }
+
+    const result = await api(`/story-studio/episodes/${storySelectedEpisodeId}/narrations`, {
+      method: "POST",
+    });
+
+    storyEpisodes = storyEpisodes.map((item) =>
+      item.id === saved.id
+        ? { ...saved, narration_id: result.id,
+            narration_duration_seconds: result.duration_seconds,
+            narration_sample_rate_hz: result.sample_rate_hz,
+            narration_channels: result.channels,
+            narration_pitch_semitones: result.pitch_semitones,
+            narration_speed: result.speed }
+        : item
+    );
+
+    const audio = $("storyNarrationAudio");
+    audio.src = result.audio_url;
+    audio.classList.remove("hidden");
+    $("storyNarrationInfo").textContent =
+      `Generated · ${result.duration_seconds} seconds · ${result.sample_rate_hz} Hz · pitch ${result.pitch_semitones} · speed ${result.speed}×`;
+    toast("Narration generated.");
+  } catch (error) {
+    $("storyNarrationInfo").textContent = `Generation failed: ${error.message}`;
+    toast(`Narration generation failed: ${error.message}`);
+  } finally {
+    storySetBusy(button, false);
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// Story Studio deletion controls
+// ---------------------------------------------------------------------------
+
+$("storyDeleteProjectButton").addEventListener("click", async () => {
+  const project = storyProjects.find(
+    (item) => item.id === storySelectedProjectId
+  );
+  if (!project) return;
+
+  const confirmed = window.confirm(
+    `Delete project "${project.title}" and all its episodes? This cannot be undone.`
+  );
+  if (!confirmed) return;
+
+  const button = $("storyDeleteProjectButton");
+  storySetBusy(button, true, "Deleting…");
+
+  try {
+    await api(`/story-studio/projects/${project.id}`, {
+      method: "DELETE",
+    });
+
+    storyProjects = storyProjects.filter((item) => item.id !== project.id);
+    storyEpisodes = [];
+    storySelectedProjectId = null;
+    storySelectedEpisodeId = null;
+
+    $("storyEpisodeEditor").classList.add("hidden");
+    $("storyNoEpisode").classList.remove("hidden");
+    $("storyNarrationAudio").pause();
+    $("storyNarrationAudio").removeAttribute("src");
+    $("storyNarrationAudio").classList.add("hidden");
+
+    await loadStoryProjects();
+    toast("Project deleted.");
+  } catch (error) {
+    toast(`Could not delete project: ${error.message}`);
+  } finally {
+    storySetBusy(button, false);
+  }
+});
+
+$("storyDeleteEpisodeButton").addEventListener("click", async () => {
+  const episode = storyEpisodes.find(
+    (item) => item.id === storySelectedEpisodeId
+  );
+  if (!episode) return;
+
+  const confirmed = window.confirm(
+    `Delete episode "${episode.title}"? This cannot be undone.`
+  );
+  if (!confirmed) return;
+
+  const button = $("storyDeleteEpisodeButton");
+  storySetBusy(button, true, "Deleting…");
+
+  try {
+    await api(`/story-studio/episodes/${episode.id}`, {
+      method: "DELETE",
+    });
+
+    storyEpisodes = storyEpisodes.filter((item) => item.id !== episode.id);
+    storySelectedEpisodeId = null;
+
+    $("storyNarrationAudio").pause();
+    $("storyNarrationAudio").removeAttribute("src");
+    $("storyNarrationAudio").classList.add("hidden");
+
+    if (storyEpisodes.length) {
+      storyRenderEpisodes();
+      await selectStoryEpisode(storyEpisodes[0].id);
+    } else {
+      storyRenderEpisodes();
+      $("storyEpisodeEditor").classList.add("hidden");
+      $("storyNoEpisode").classList.remove("hidden");
+      $("storyNarrationInfo").textContent = "No episode selected.";
+      storySetStatus("No episodes yet");
+    }
+
+    toast("Episode deleted.");
+  } catch (error) {
+    toast(`Could not delete episode: ${error.message}`);
+  } finally {
+    storySetBusy(button, false);
+  }
+});
+
+// Keep the generation button in sync with narration edits.
+$("storyEpisodeNarration").addEventListener("input", () => {
+  $("storyGenerateNarrationButton").disabled =
+    !$("storyEpisodeNarration").value.trim();
+});
+
 
 // ---------------------------------------------------------------------------
 // Application initialization
