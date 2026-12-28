@@ -85,7 +85,10 @@ def test_iso_profile_dates_render_as_month_and_year():
     }
     sections, _ = build_resume_sections(profile, {"title": "Developer"})
     rendered = " ".join(line for _, lines in sections for line in lines)
-    assert "Jul 2024 – Feb 2025" in rendered
+    assert "07/2024 - 02/2025" in rendered  # default RESUME_DATE_FORMAT=mm/yyyy
+    from app.services.latex_resume_service import build_resume_content
+    content = build_resume_content(profile, {"title": "Developer"}, date_format="mon_yyyy")
+    assert "Jul 2024 - Feb 2025" in " ".join(line for _, lines in content.sections for line in lines)
 
 
 
@@ -122,6 +125,7 @@ def test_real_lualatex_artifact_is_one_page_and_text_selectable_when_available(t
         pytest.skip("LuaLaTeX is not installed in this test environment.")
     monkeypatch.setattr(latex_service, "get_settings", lambda: SimpleNamespace(
         resume_latex_engine="lualatex", resume_latex_timeout_seconds=75,
+        resume_date_format="mm/yyyy", resume_paper_size="auto",
     ))
     profile = {
         "personal": {"full_name": "Jordan Example", "email": "jordan@example.com"},

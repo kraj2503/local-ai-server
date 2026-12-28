@@ -73,3 +73,26 @@ alembic upgrade head
 5. Review/edit the recipient, subject and body. Send only from the per-job Send button after the confirmation prompt.
 
 The batch processes the active listings present when it was created; listings discovered later are not silently added to that run.
+
+## Automatic tailored resumes in the discovery report
+
+After each discovery run (scheduled or manual) Home AI tailors one resume per **new** strong/possible match and emails a single report: the Excel workbook (best match first) plus `HomeAI_Resumes_<date>.zip`.
+
+Flow: the discovery run ends → a delivery row is claimed (one report per run) and held as `awaiting_resumes` → a `trigger=discovery` batch is queued on the existing resume worker → when the batch finishes the report is sent. A sweeper (every 60 s) sends it anyway, with whatever is ready, after `JOB_REPORT_RESUME_WAIT_MINUTES`. If resumes cannot be produced (no LaTeX, profile or master resume missing, nothing suitable) the workbook is sent immediately and the email says why. Discovery itself never waits for LaTeX.
+
+ZIP layout: `00_INDEX.csv` (rank, score, company, role, URLs, ATS, folder, keyword coverage %, skills not in profile) and one `NN_<Company>_<Role>_<score>/` folder per job with `<First>_<Last>_Resume.pdf`, `.docx` and `job_link.txt`. Lowest scores are dropped first if the archive would exceed `JOB_REPORT_ATTACHMENT_MAX_MB`; dropped jobs are listed in the email.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `JOB_REPORT_ATTACH_RESUMES` | `true` | `false` restores workbook-only emails |
+| `JOB_REPORT_RESUME_MIN_SCORE` | `50` | minimum match score (strong/possible only) |
+| `JOB_REPORT_RESUME_MAX_PER_RUN` | `15` | cap on resumes per run |
+| `JOB_REPORT_RESUME_WAIT_MINUTES` | `45` | send without waiting longer |
+| `JOB_REPORT_ATTACHMENT_MAX_MB` | `18` | ZIP size budget (Gmail limit is 25 MB after base64) |
+| `RESUME_AUTO_COMPANY_RESEARCH` | `false` | SearXNG research in automatic batches |
+| `RESUME_DATE_FORMAT` | `mm/yyyy` | or `mon_yyyy` |
+| `RESUME_PAPER_SIZE` | `auto` | `a4`, `letter`, or `auto` (Letter for US/Canada locations) |
+
+Resume content comes only from the verified profile. Per job Home AI ranks entries by weighted JD keywords, shows exact synonyms as `AWS (Amazon Web Services)`, and never adds a JD term the profile cannot back; unbacked JD terms are reported as gaps. Optional `summary_variants` / `headline_variants` in the profile (approved verbatim text) are chosen per job by keyword score. Every PDF passes automated ATS-readability checks (one page, single column, text layer, parse check of name/email/headings/entries) and has a DOCX twin; this is not a guarantee for any employer's system. Identical jobs are not recompiled (reuse is keyed on job text, profile revision, source resume version and generator version).
+
+Run `alembic upgrade head` and `pip install -r requirements.txt` (adds `python-docx`) before restarting.

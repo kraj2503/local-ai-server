@@ -377,7 +377,7 @@ class ResumeManagerWorker:
                 item.email_body = "\n".join(body)[:12000]
                 await session.commit()
 
-            if not await self._set_item_stage(run_id, item_id, "latex_generation", "Selecting evidence-backed content and generating a one-page A4 LaTeX resume"):
+            if not await self._set_item_stage(run_id, item_id, "latex_generation", "Selecting evidence-backed content and generating a one-page LaTeX resume plus DOCX copy"):
                 await self._mark_cancelled(run_id, item_id)
                 return
             job_fingerprint = hashlib.sha256(
@@ -405,8 +405,8 @@ class ResumeManagerWorker:
                 validation = dict(artifact.ats_validation)
                 validation["generator_version"] = GENERATOR_VERSION
                 validation["job_fingerprint"] = job_fingerprint
-                docx_relative = None
-                coverage = {}
+                docx_relative = artifact.docx_path.relative_to(root).as_posix() if artifact.docx_path else None
+                coverage = dict(artifact.keyword_coverage or {})
                 logger.info("Resume Manager generated resume for job %s in %.1fs", job_id, time.monotonic() - started)
 
             async with self.session_factory() as session:

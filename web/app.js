@@ -898,6 +898,9 @@ function collectCareerProfile() {
     },
     professional_headline: optional("careerHeadline"),
     professional_summary: optional("careerSummary"),
+    // Not editable in this form yet; carried through so a save never drops approved variants.
+    summary_variants: careerProfileData?.summary_variants || [],
+    headline_variants: careerProfileData?.headline_variants || [],
     skills: splitProfileList($("careerSkills").value, true),
     languages: splitProfileList($("careerLanguages").value, true),
     education: readRepeatedProfileEntries("education"),

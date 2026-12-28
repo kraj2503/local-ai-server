@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import math
 import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -13,10 +16,14 @@ from typing import Any
 from pypdf import PdfReader
 
 from app.core.config import get_settings
+from app.services.ats_check import KeywordScorer, coverage, parse_check
+from app.services.docx_resume_service import EntryMeta, EntryTitle, render_docx, validate_docx
+
+logger = logging.getLogger(__name__)
 
 
 # Bump whenever generated output changes so cached artefacts are not reused.
-GENERATOR_VERSION = 1
+GENERATOR_VERSION = 2
 
 
 class ResumeGenerationError(RuntimeError):
@@ -30,6 +37,8 @@ class ResumeArtifact:
     pdf_sha256: str
     page_count: int
     ats_validation: dict[str, Any]
+    docx_path: Path | None = None
+    keyword_coverage: dict[str, Any] = field(default_factory=dict)
 
 
 def latex_escape(value: Any) -> str:
@@ -50,6 +59,42 @@ def latex_escape(value: Any) -> str:
     return "".join(replacements.get(char, char) for char in text)
 
 
+
+PAPERS = {
+    "a4": {"latex": "a4paper", "width_pt": 595.2756, "height_pt": 841.8898, "label": "A4 portrait", "height_in": 11.69},
+    "letter": {"latex": "letterpaper", "width_pt": 612.0, "height_pt": 792.0, "label": "US Letter portrait", "height_in": 11.0},
+}
+_US_STATES = (
+    "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD "
+    "TN TX UT VT VA WA WV WI WY DC ON BC AB QC NS NB MB SK NL PE"
+).split()
+_NORTH_AMERICA = re.compile(r"\b(united states|usa|u\.s\.a?\.?|canada)\b", re.IGNORECASE)
+_STATE_SUFFIX = re.compile(r"(?:,\s*|\s)(" + "|".join(_US_STATES) + r")\b(?:\s*\d{5})?\s*(?:\(.*\))?$")
+
+# Layouts tried in order; text stays verbatim and omitted facts are disclosed.
+LAYOUTS = [
+    ("10pt", False, {}),
+    ("9.5pt", True, {"max_skills": 18}),
+    ("9pt", True, {"max_skills": 14}),
+    ("9pt", True, {"max_skills": 10, "drop_summary": True}),
+]
+_layout_hint = 0  # layout that fit the previous job; guides the first attempt for borderline content
+
+
+def _setting(name: str, default: Any) -> Any:
+    return getattr(get_settings(), name, default)
+
+
+def choose_paper(job: dict[str, Any], preference: str | None = None) -> str:
+    preference = (preference or _setting("resume_paper_size", "auto")).lower()
+    if preference in PAPERS:
+        return preference
+    location = str(job.get("location") or "")
+    if _NORTH_AMERICA.search(location) or _STATE_SUFFIX.search(location.strip()):
+        return "letter"
+    return "a4"
+
+
 def _tokens(value: str) -> set[str]:
     return {
         token.casefold()
@@ -58,60 +103,104 @@ def _tokens(value: str) -> set[str]:
     }
 
 
-def _date_label(value: Any) -> str:
+def _date_label(value: Any, date_format: str = "mon_yyyy") -> str:
     if not value:
         return ""
+    parsed: date | datetime | None = None
     if isinstance(value, (date, datetime)):
-        return value.strftime("%b %Y")
-    if isinstance(value, str):
-        # Pydantic JSON snapshots store dates as ISO strings. Render a readable
-        # month/year without changing the underlying source fact.
+        parsed = value
+    elif isinstance(value, str):
+        # Pydantic JSON snapshots store dates as ISO strings. Render month/year only;
+        # the underlying source fact is unchanged.
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            return parsed.strftime("%b %Y")
         except ValueError:
             try:
-                return date.fromisoformat(value).strftime("%b %Y")
+                parsed = date.fromisoformat(value)
             except ValueError:
                 return value
-    return str(value)
+    else:
+        return str(value)
+    return parsed.strftime("%m/%Y" if date_format == "mm/yyyy" else "%b %Y")
 
 
-def _period(item: dict[str, Any]) -> str:
-    start = _date_label(item.get("start_date"))
-    end = "Present" if item.get("is_current") else _date_label(item.get("end_date"))
+def _period(item: dict[str, Any], date_format: str = "mon_yyyy") -> str:
+    start = _date_label(item.get("start_date"), date_format)
+    end = "Present" if item.get("is_current") else _date_label(item.get("end_date"), date_format)
     if start and end:
-        return f"{start} – {end}"
+        return f"{start} - {end}"
     return start or end
 
 
 def _relevance(text: str, job_tokens: set[str]) -> int:
-    own = _tokens(text)
-    return len(own & job_tokens)
+    return len(_tokens(text) & job_tokens)
 
 
-def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple[list[tuple[str, list[str]]], list[str]]:
+def _join(parts, sep: str) -> str:
+    return sep.join(str(p).strip() for p in parts if str(p or "").strip())
+
+
+def _display_url(url: str) -> str:
+    return re.sub(r"^https?://(www\.)?", "", url.strip()).rstrip("/")
+
+
+def _pick_variant(base: str, variants: list[Any], scorer: KeywordScorer) -> str:
+    """Choose among user-approved verbatim texts by keyword score; the base text wins ties."""
+    candidates = [base] if base else []
+    for variant in variants or []:
+        text = str(variant.get("text") if isinstance(variant, dict) else "").strip()
+        if text and text not in candidates:
+            candidates.append(text)
+    if not candidates:
+        return ""
+    return max(candidates, key=lambda text: (scorer.score(text), text == base))
+
+
+@dataclass
+class ResumeContent:
+    sections: list[tuple[str, list[str]]]
+    omitted: list[str]
+    scorer: KeywordScorer
+    paper: str = "a4"
+    entries: list[tuple[str, str, str]] = field(default_factory=list)  # (title, where, dates) for parse checks
+
+
+def build_resume_content(
+    profile: dict[str, Any],
+    job: dict[str, Any],
+    *,
+    boost: set[str] | None = None,
+    date_format: str | None = None,
+) -> ResumeContent:
     """Build content only from verified fields; ranking never writes or paraphrases claims."""
+    date_format = date_format or _setting("resume_date_format", "mm/yyyy")
     personal = profile.get("personal") or {}
-    job_context = " ".join(str(job.get(key) or "") for key in ("title", "description"))
-    job_context += " " + " ".join(str(x) for x in (job.get("required_skills") or []))
-    job_tokens = _tokens(job_context)
+    scorer = KeywordScorer(profile, job, boost or ())
+    rank = scorer.score
     sections: list[tuple[str, list[str]]] = []
     omitted: list[str] = []
+    entries_for_check: list[tuple[str, str, str]] = []
 
     name = str(personal.get("full_name") or "").strip()
-    headline = str(profile.get("professional_headline") or "").strip()
     if not name:
         raise ResumeGenerationError("Add your full name to the verified career profile before generating resumes.")
+    headline = _pick_variant(
+        str(profile.get("professional_headline") or "").strip(), profile.get("headline_variants") or [], scorer
+    )
 
     contact = [str(personal.get(key) or "").strip() for key in ("email", "phone", "current_location")]
-    links = [str(personal.get(key) or "").strip() for key in ("linkedin_url", "github_url", "portfolio_url")]
-    contact_line = "  |  ".join(value for value in contact + links if value)
-    sections.append(("_header", [name, headline, contact_line]))
+    link_values = [str(personal.get(key) or "").strip() for key in ("linkedin_url", "github_url", "portfolio_url")]
+    link_values = [v for v in link_values if v]
+    contact_line = "  |  ".join([v for v in contact if v] + [_display_url(v) for v in link_values])
+    # Display text drops the scheme to save width; the PDF link keeps the full target.
+    link_map = "\n".join(f"{_display_url(v)}\t{v}" for v in link_values)
+    sections.append(("_header", [name, headline, contact_line, link_map]))
 
-    summary = str(profile.get("professional_summary") or "").strip()
+    summary = _pick_variant(
+        str(profile.get("professional_summary") or "").strip(), profile.get("summary_variants") or [], scorer
+    )
     if summary:
-        sections.append(("Professional Summary", [summary]))
+        sections.append(("Summary", [summary]))
 
     # Keep both explicitly listed skills and technologies recorded against real
     # experience/projects. This mirrors the existing matcher's evidence sources.
@@ -131,12 +220,13 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
                 if candidate and candidate.casefold() not in seen_skills:
                     skills.append(candidate)
                     seen_skills.add(candidate.casefold())
-    # Skills are selected and ordered by overlap; the source wording is unchanged.
-    skills = sorted(enumerate(skills), key=lambda pair: (-_relevance(pair[1], job_tokens), pair[0]))
-    selected_skills = [skill for _, skill in skills[:22]]
-    omitted.extend(f"Skill: {skill}" for _, skill in skills[22:])
+    # Skills are selected and ordered by weighted JD relevance; the wording is unchanged
+    # except exact synonyms of a required JD term, e.g. "AWS (Amazon Web Services)".
+    ordered_skills = sorted(enumerate(skills), key=lambda pair: (-rank(pair[1]), pair[0]))
+    selected_skills = [scorer.alias_surface(skill) for _, skill in ordered_skills[:22]]
+    omitted.extend(f"Skill: {skill}" for _, skill in ordered_skills[22:])
 
-    def build_experience(label: str, source_key: str, limit: int | None = None) -> None:
+    def build_entries(label: str, source_key: str, limit: int | None = None) -> list[str]:
         entries = list(profile.get(source_key) or [])
         ranked = []
         for index, entry in enumerate(entries):
@@ -146,27 +236,27 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
                 str(entry.get("summary") or ""), " ".join(str(x) for x in (entry.get("achievements") or [])),
                 " ".join(str(x) for x in (entry.get("technologies") or [])),
             ])
-            ranked.append((-_relevance(evidence, job_tokens), index, entry))
+            ranked.append((-rank(evidence), index, entry))
         ranked.sort(key=lambda row: (row[0], row[1]))
         lines: list[str] = []
-        for rank, (_, index, entry) in enumerate(ranked):
-            if limit is not None and rank >= limit:
+        for position, (_, index, entry) in enumerate(ranked):
+            if limit is not None and position >= limit:
                 omitted.append(f"{label}: {entry.get('title') or entry.get('name') or 'entry'}")
                 continue
-            primary_title = str(entry.get("title") or entry.get("name") or "").strip()
-            company_or_role = str(entry.get("company") or "").strip()
+            title = str(entry.get("title") or entry.get("name") or "").strip()
+            company = str(entry.get("company") or "").strip()
             project_role = str(entry.get("role") or "").strip()
             if label == "Projects" and project_role:
-                primary_title = " — ".join(part for part in (primary_title, project_role) if part)
-            title_company = " — ".join(part for part in (primary_title, company_or_role) if part)
-            institution = str(entry.get("institution") or "").strip()
-            if institution:
-                title_company = " — ".join(part for part in (title_company, institution) if part)
-            if title_company:
-                lines.append(title_company)
-            meta = " | ".join(part for part in (str(entry.get("location") or "").strip(), _period(entry)) if part)
+                title = _join((title, project_role), " - ")
+            where = _join((company, str(entry.get("location") or "").strip()), " | ")
+            period = _period(entry, date_format)
+            if title:
+                lines.append(EntryTitle(title))
+            meta = _join((where, period), " | ")
             if meta:
-                lines.append(meta)
+                lines.append(EntryMeta(meta))
+            if title:
+                entries_for_check.append((title, where, period))
 
             summary_text = str(entry.get("summary") or entry.get("description") or "").strip()
             evidence_source = entry.get("outcomes") if label == "Projects" else entry.get("achievements")
@@ -174,25 +264,27 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
             if summary_text and summary_text not in evidence_items:
                 evidence_items.insert(0, summary_text)
             # Keep source wording verbatim. Rank evidence, never generate or inflate it.
-            evidence_items = sorted(enumerate(evidence_items), key=lambda pair: (-_relevance(pair[1], job_tokens), pair[0]))
-            for _, evidence in evidence_items[:2]:
-                lines.append(evidence)
-            for _, evidence in evidence_items[2:]:
-                omitted.append(f"{label} evidence: {evidence[:100]}")
+            evidence_items = [t for _, t in sorted(enumerate(evidence_items), key=lambda pair: (-rank(pair[1]), pair[0]))]
+            lines.extend(evidence_items[:2])
+            omitted.extend(f"{label} evidence: {t[:100]}" for t in evidence_items[2:])
             technologies = [str(x).strip() for x in (entry.get("technologies") or []) if str(x).strip()]
             if technologies:
+                technologies = [t for _, t in sorted(enumerate(technologies), key=lambda pair: (-rank(pair[1]), pair[0]))]
                 lines.append("Technologies: " + ", ".join(technologies[:8]))
                 omitted.extend(f"Technology: {x}" for x in technologies[8:])
             project_url = str(entry.get("url") or "").strip() if label == "Projects" else ""
             if project_url:
-                lines.append("Project URL: " + project_url)
-        if lines:
-            sections.append((label, lines))
+                lines.append("Project URL: " + _display_url(project_url))
+        return lines
 
-    # Work experience has priority over projects and internships.
-    build_experience("Experience", "work_experience", limit=5)
-    build_experience("Projects", "projects", limit=3)
-    build_experience("Internships", "internships", limit=1)
+    # Work experience has priority; internships share the standard "Experience" heading.
+    experience_lines = build_entries("Experience", "work_experience", limit=5)
+    experience_lines += build_entries("Internships", "internships", limit=1)
+    if experience_lines:
+        sections.append(("Experience", experience_lines))
+    project_lines = build_entries("Projects", "projects", limit=3)
+    if project_lines:
+        sections.append(("Projects", project_lines))
     if selected_skills:
         sections.append(("Skills", ["  |  ".join(selected_skills)]))
 
@@ -200,16 +292,17 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
     for entry in profile.get("education") or []:
         entry = entry if isinstance(entry, dict) else {}
         institution = str(entry.get("institution") or "").strip()
-        degree = " — ".join(part for part in (str(entry.get("degree") or "").strip(), str(entry.get("field_of_study") or "").strip()) if part)
-        label = " — ".join(part for part in (degree, institution) if part)
-        if label:
-            education_lines.append(label)
-        education_meta = " | ".join(part for part in (
-            str(entry.get("location") or "").strip(),
-            " – ".join(part for part in (_date_label(entry.get("start_date")), _date_label(entry.get("end_date"))) if part),
-        ) if part)
-        if education_meta:
-            education_lines.append(education_meta)
+        degree = _join((str(entry.get("degree") or ""), str(entry.get("field_of_study") or "")), ", ")
+        heading = degree or institution
+        if heading:
+            education_lines.append(EntryTitle(heading))
+        dates = _join((_date_label(entry.get("start_date"), date_format), _date_label(entry.get("end_date"), date_format)), " - ")
+        where = _join((institution if degree else "", str(entry.get("location") or "")), " | ")
+        meta = _join((where, dates), " | ")
+        if meta:
+            education_lines.append(EntryMeta(meta))
+        if heading:
+            entries_for_check.append((heading, where, dates))
         grade = str(entry.get("grade") or "").strip()
         if grade:
             education_lines.append(grade)
@@ -222,15 +315,13 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
     certifications = []
     for entry in profile.get("certifications") or []:
         entry = entry if isinstance(entry, dict) else {}
-        label = " — ".join(part for part in (str(entry.get("name") or "").strip(), str(entry.get("issuer") or "").strip()) if part)
-        date_label = _date_label(entry.get("issue_date"))
-        expiry_label = _date_label(entry.get("expiry_date"))
-        period = " – ".join(part for part in (date_label, expiry_label) if part)
+        label = _join((str(entry.get("name") or ""), str(entry.get("issuer") or "")), " - ")
+        period = _join((_date_label(entry.get("issue_date"), date_format), _date_label(entry.get("expiry_date"), date_format)), " - ")
         credential_id = str(entry.get("credential_id") or "").strip()
         credential_url = str(entry.get("credential_url") or "").strip()
-        suffix = " | ".join(part for part in (period, f"ID: {credential_id}" if credential_id else "", credential_url) if part)
+        suffix = _join((period, f"ID: {credential_id}" if credential_id else "", _display_url(credential_url) if credential_url else ""), " | ")
         if label:
-            certifications.append(" — ".join(part for part in (label, suffix) if part))
+            certifications.append(_join((label, suffix), " | "))
     if certifications:
         sections.append(("Certifications", certifications[:5]))
         omitted.extend(f"Certification: {x}" for x in certifications[5:])
@@ -241,18 +332,48 @@ def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple
 
     if len(sections) <= 1:
         raise ResumeGenerationError("The verified profile does not contain enough structured experience, skills or education to create a resume. Add the missing facts; Home AI will not invent them.")
-    return sections, omitted
+    return ResumeContent(sections, omitted, scorer, choose_paper(job), entries_for_check)
 
 
-def render_latex(sections: list[tuple[str, list[str]]], *, font_size: str = "10pt", compact: bool = False) -> str:
+def build_resume_sections(profile: dict[str, Any], job: dict[str, Any]) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    content = build_resume_content(profile, job)
+    return content.sections, content.omitted
+
+
+def _section_text(sections: list[tuple[str, list[str]]]) -> str:
+    return "\n".join(line for title, lines in sections if title != "_header" for line in lines) + "\n" + "\n".join(
+        line for title, lines in sections if title == "_header" for line in lines[:3]
+    )
+
+
+def _pdf_safe(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9 .,'-]", "", value or "").strip()
+
+
+def _href_escape(url: str) -> str | None:
+    if any(ch in url for ch in "{}\\ \n\t"):
+        return None
+    return url.replace("%", r"\%").replace("#", r"\#")
+
+
+def render_latex(
+    sections: list[tuple[str, list[str]]],
+    *,
+    font_size: str = "10pt",
+    compact: bool = False,
+    paper: str = "a4",
+    metadata: dict[str, str] | None = None,
+) -> str:
     if font_size not in {"10pt", "9.5pt", "9pt"}:
         raise ValueError("Unsupported resume font size.")
+    paper_key = paper if paper in PAPERS else "a4"
+    paper_option = PAPERS[paper_key]["latex"]
     top = "0.45in" if compact else "0.55in"
     bottom = "0.45in" if compact else "0.55in"
     gap = "2pt" if compact else "4pt"
     chunks = [
-        r"\documentclass[10pt,a4paper]{article}",
-        r"\usepackage[a4paper,left=0.58in,right=0.58in,top=" + top + r",bottom=" + bottom + r"]{geometry}",
+        r"\documentclass[10pt," + paper_option + r"]{article}",
+        r"\usepackage[" + paper_option + r",left=0.58in,right=0.58in,top=" + top + r",bottom=" + bottom + r"]{geometry}",
         r"\usepackage{fontspec}",
         r"\defaultfontfeatures{Ligatures=NoCommon}",
         r"\setmainfont{Latin Modern Roman}",
@@ -266,8 +387,14 @@ def render_latex(sections: list[tuple[str, list[str]]], *, font_size: str = "10p
         r"\titlespacing*{\section}{0pt}{5pt}{2pt}" if compact else r"\titlespacing*{\section}{0pt}{7pt}{3pt}",
         r"\setlist[itemize]{leftmargin=1.1em,nosep,topsep=1pt,partopsep=0pt}",
         r"\pagestyle{empty}",
-        r"\begin{document}",
     ]
+    if metadata:
+        pairs = ",".join(
+            f"{key}={{{_pdf_safe(value)}}}" for key, value in metadata.items() if _pdf_safe(value)
+        )
+        if pairs:
+            chunks.append(r"\hypersetup{" + pairs + "}")
+    chunks.append(r"\begin{document}")
     if font_size != "10pt":
         baseline = "11pt" if font_size == "9.5pt" else "10.5pt"
         chunks.append(r"\fontsize{" + font_size + r"}{" + baseline + r"}\selectfont")
@@ -279,18 +406,54 @@ def render_latex(sections: list[tuple[str, list[str]]], *, font_size: str = "10p
             if len(lines) > 1 and lines[1]:
                 chunks.append(r"{\normalsize " + latex_escape(lines[1]) + r"}\\")
             if len(lines) > 2 and lines[2]:
-                chunks.append(r"{\small " + latex_escape(lines[2]) + r"}\\")
+                targets = dict(row.split("\t", 1) for row in (lines[3].split("\n") if len(lines) > 3 and lines[3] else []))
+                parts = []
+                for part in lines[2].split("  |  "):
+                    target = _href_escape(targets.get(part, "")) if part in targets else None
+                    parts.append(r"\href{" + target + "}{" + latex_escape(part) + "}" if target else latex_escape(part))
+                chunks.append(r"{\small " + "  |  ".join(parts) + r"}\\")
             continue
         chunks.append(r"\section*{" + latex_escape(title) + r"}")
-        if title in {"Skills", "Languages", "Professional Summary"}:
+        if title in {"Skills", "Languages", "Summary"}:
             chunks.append(latex_escape("\n".join(lines)))
-        else:
-            chunks.append(r"\begin{itemize}")
-            for line in lines:
-                chunks.append(r"\item " + latex_escape(line))
+            continue
+        open_list = False
+        for line in lines:
+            if isinstance(line, (EntryTitle, EntryMeta)):
+                if open_list:
+                    chunks.append(r"\end{itemize}")
+                    open_list = False
+                text = latex_escape(line)
+                if isinstance(line, EntryTitle):
+                    chunks.append(r"\textbf{" + text + r"}\\[-2pt]")
+                else:
+                    chunks.append(text + r"\\[1pt]")
+                continue
+            if not open_list:
+                chunks.append(r"\begin{itemize}")
+                open_list = True
+            chunks.append(r"\item " + latex_escape(line))
+        if open_list:
             chunks.append(r"\end{itemize}")
     chunks.append(r"\end{document}")
     return "\n".join(chunks) + "\n"
+
+
+def estimate_height_pt(sections: list[tuple[str, list[str]]], font_size: str, compact: bool) -> float:
+    """Rough rendered height used only to skip layouts that obviously overflow."""
+    size = float(font_size.removesuffix("pt"))
+    line_pt = {"10pt": 12.0, "9.5pt": 11.0, "9pt": 10.5}[font_size]
+    gap = 2.0 if compact else 4.0
+    chars = 106 * 10.0 / size
+    total = 46.0
+    for title, lines in sections:
+        if title == "_header":
+            continue
+        total += (25.0 if compact else 28.0)
+        for line in lines:
+            width = chars - (0 if isinstance(line, (EntryTitle, EntryMeta)) or title in {"Skills", "Languages", "Summary"} else 3)
+            total += max(1, math.ceil(len(line) / width)) * line_pt + (0 if isinstance(line, EntryTitle) else gap * 0.5)
+    return total
 
 
 def _compile_once(engine: str, tex_path: Path, timeout: int) -> tuple[Path, str]:
@@ -323,7 +486,7 @@ def _compact_sections(
     all_omitted = list(omitted)
     for title, lines in sections:
         values = list(lines)
-        if title == "Professional Summary" and drop_summary:
+        if title == "Summary" and drop_summary:
             all_omitted.extend(f"Summary: {line[:100]}" for line in values)
             continue
         if title == "Skills" and values:
@@ -333,18 +496,69 @@ def _compact_sections(
                 all_omitted.extend(f"Skill: {part}" for part in candidates[max_skills:])
                 values = ["  |  ".join(candidates[:max_skills])]
         # Do not truncate multi-line experience/project records mid-entry.
-        # Selection limits are applied per complete profile entry in build_resume_sections.
+        # Selection limits are applied per complete profile entry in build_resume_content.
         if values:
             compacted.append((title, values))
     return compacted, all_omitted
 
 
+def _extract_text(pdf_path: Path) -> tuple[str, str]:
+    """Return (text, extractor) as an ATS-style parser would see it."""
+    poppler = shutil.which("pdftotext")
+    if poppler:
+        try:
+            result = subprocess.run(
+                [poppler, "-enc", "UTF-8", str(pdf_path), "-"],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ResumeGenerationError("Poppler PDF text validation could not complete.") from exc
+        if result.returncode != 0:
+            raise ResumeGenerationError("Poppler could not extract selectable text from the generated PDF.")
+        return result.stdout, "pdftotext"
+    reader = PdfReader(str(pdf_path), strict=True)
+    return "\n".join(page.extract_text() or "" for page in reader.pages), "pypdf"
+
+
+def _check_pdf(pdf_path: Path, paper: str) -> tuple[int, str, str, float, float]:
+    reader = PdfReader(str(pdf_path), strict=True)
+    page_count = len(reader.pages)
+    if page_count != 1:
+        return page_count, "", "", 0.0, 0.0
+    spec = PAPERS[paper]
+    media = reader.pages[0].mediabox
+    width, height = float(media.width), float(media.height)
+    if abs(width - spec["width_pt"]) > 1.5 or abs(height - spec["height_pt"]) > 1.5:
+        raise ResumeGenerationError(f"Generated PDF page dimensions are not {spec['label']}.")
+    text, extractor = _extract_text(pdf_path)
+    if len(text.strip()) < 80:
+        raise ResumeGenerationError("Generated PDF has an insufficient selectable text layer.")
+    return page_count, text, extractor, width, height
+
+
 def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], output_dir: Path) -> ResumeArtifact:
+    global _layout_hint
+    started = time.monotonic()
     settings = get_settings()
     engine = shutil.which(settings.resume_latex_engine)
     if not engine:
         raise ResumeGenerationError(f"LaTeX engine '{settings.resume_latex_engine}' is not installed. Install LuaLaTeX and retry.")
-    sections, original_omitted = build_resume_sections(profile, job)
+    content = build_resume_content(profile, job)
+    # If backed JD keywords were pushed out by selection limits, re-rank them first.
+    pre_coverage = coverage(_section_text(content.sections), content.scorer.keywords, profile)
+    if pre_coverage.missing_backed:
+        boost = {k.canonical for k in content.scorer.keywords if k.label in set(pre_coverage.missing_backed)}
+        boosted = build_resume_content(profile, job, boost=boost)
+        retry = coverage(_section_text(boosted.sections), boosted.scorer.keywords, profile)
+        if len(retry.covered) > len(pre_coverage.covered):
+            content = boosted
+    sections, original_omitted, paper = content.sections, content.omitted, content.paper
+    personal = profile.get("personal") or {}
+    name = str(personal.get("full_name") or "").strip()
+    email = str(personal.get("email") or "").strip()
+    phone = str(personal.get("phone") or "").strip()
+    metadata = {"pdftitle": f"{name} - Resume", "pdfauthor": name, "pdfsubject": str(job.get("title") or "")}
+
     output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     for directory in (output_dir, *list(output_dir.parents)[:2]):
         try:
@@ -352,120 +566,119 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
         except OSError:
             pass
 
-    # Escalate compression only as needed. Text remains verbatim; omitted facts are disclosed.
-    attempts = [
-        ("10pt", False, {}),
-        ("9.5pt", True, {"max_skills": 18}),
-        ("9pt", True, {"max_skills": 14}),
-        ("9pt", True, {"max_skills": 10, "drop_summary": True}),
-    ]
+    # Skip layouts that clearly cannot fit (estimate), start from the previous job's layout
+    # only when this content is borderline for the larger one.
+    start = 0
+    for index, (size, compact, _) in enumerate(LAYOUTS):
+        usable = (PAPERS[paper]["height_in"] - (0.9 if compact else 1.1)) * 72
+        estimate = estimate_height_pt(_compact_sections(sections, original_omitted, **LAYOUTS[index][2])[0], size, compact)
+        if estimate > usable * 1.25:
+            start = index + 1
+        elif estimate > usable * 0.95 and index < _layout_hint:
+            start = index + 1
+        else:
+            break
+    start = min(start, len(LAYOUTS) - 1)
+
     last_issue = ""
     chosen_omitted: list[str] = []
+    compiles = 0
     with tempfile.TemporaryDirectory(prefix="latex-build-", dir=str(output_dir)) as temp:
         build_dir = Path(temp)
         chosen_pdf: Path | None = None
         chosen_tex: Path | None = None
         selected_layout = None
-        for index, (size, compact, trim_options) in enumerate(attempts):
+        chosen_sections = sections
+        for index in range(start, len(LAYOUTS)):
+            size, compact, trim_options = LAYOUTS[index]
             candidate_sections, candidate_omitted = _compact_sections(sections, original_omitted, **trim_options)
-            tex = render_latex(candidate_sections, font_size=size, compact=compact)
+            tex = render_latex(candidate_sections, font_size=size, compact=compact, paper=paper, metadata=metadata)
             tex_path = build_dir / "resume.tex"
             tex_path.write_text(tex, encoding="utf-8")
             try:
+                compiles += 1
                 pdf_path, _ = _compile_once(engine, tex_path, settings.resume_latex_timeout_seconds)
-                reader = PdfReader(str(pdf_path), strict=True)
-                page_count = len(reader.pages)
+                page_count, _, _, _, _ = _check_pdf(pdf_path, paper)
                 if page_count == 1:
-                    media = reader.pages[0].mediabox
-                    page_width_pt = float(media.width)
-                    page_height_pt = float(media.height)
-                    expected_a4_width_pt = 595.2756
-                    expected_a4_height_pt = 841.8898
-                    if abs(page_width_pt - expected_a4_width_pt) > 1.5 or abs(page_height_pt - expected_a4_height_pt) > 1.5:
-                        raise ResumeGenerationError("Generated PDF page dimensions are not A4 portrait.")
-                    extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
-                    if len(extracted.strip()) < 80:
-                        raise ResumeGenerationError("Generated PDF has an insufficient selectable text layer.")
-                    poppler = shutil.which("pdftotext")
-                    if poppler:
-                        try:
-                            text_result = subprocess.run(
-                                [poppler, "-enc", "UTF-8", str(pdf_path), "-"],
-                                capture_output=True, text=True, timeout=20, check=False,
-                            )
-                        except (OSError, subprocess.TimeoutExpired) as exc:
-                            raise ResumeGenerationError("Poppler PDF text validation could not complete.") from exc
-                        if text_result.returncode != 0:
-                            raise ResumeGenerationError("Poppler could not extract selectable text from the generated PDF.")
-                        extracted = text_result.stdout
-                    selected_text_extractor = "pdftotext" if poppler else "pypdf"
-                    if len(extracted.strip()) < 80:
-                        raise ResumeGenerationError("Generated PDF has an insufficient ATS-readable text layer.")
                     chosen_pdf, chosen_tex, selected_layout = pdf_path, tex_path, (size, compact)
-                    chosen_omitted = candidate_omitted
+                    chosen_omitted, chosen_sections = candidate_omitted, candidate_sections
+                    _layout_hint = index
                     break
                 last_issue = f"Layout {size} produced {page_count} pages."
             except ResumeGenerationError as exc:
                 last_issue = str(exc)
-                if "insufficient selectable text" in last_issue:
-                    raise
-                if index == len(attempts) - 1:
+                if "insufficient selectable text" in last_issue or index == len(LAYOUTS) - 1:
                     raise
         if chosen_pdf is None or chosen_tex is None or selected_layout is None:
-            raise ResumeGenerationError(last_issue or "Could not fit resume on exactly one A4 page without going below 9pt.")
+            raise ResumeGenerationError(last_issue or f"Could not fit resume on exactly one {PAPERS[paper]['label']} page without going below 9pt.")
         final_tex = output_dir / "resume.tex"
         final_pdf = output_dir / "resume.pdf"
         final_tex.write_bytes(chosen_tex.read_bytes())
         final_pdf.write_bytes(chosen_pdf.read_bytes())
+
+    def discard() -> None:
+        final_pdf.unlink(missing_ok=True)
+        final_tex.unlink(missing_ok=True)
 
     try:
         final_tex.chmod(0o600)
         final_pdf.chmod(0o600)
     except OSError:
         pass
-    reader = PdfReader(str(final_pdf), strict=True)
-    page_count = len(reader.pages)
-    text = "\n".join(page.extract_text() or "" for page in reader.pages)
-    text_extractor = "pypdf"
-    poppler = shutil.which("pdftotext")
-    if poppler:
-        text_result = subprocess.run(
-            [poppler, "-enc", "UTF-8", str(final_pdf), "-"],
-            capture_output=True, text=True, timeout=20, check=False,
-        )
-        if text_result.returncode != 0:
-            final_pdf.unlink(missing_ok=True)
-            final_tex.unlink(missing_ok=True)
-            raise ResumeGenerationError("Final ATS text extraction check failed.")
-        text = text_result.stdout
-        text_extractor = "pdftotext"
-    name = str((profile.get("personal") or {}).get("full_name") or "").strip()
-    email = str((profile.get("personal") or {}).get("email") or "").strip()
+    try:
+        page_count, text, text_extractor, page_width_pt, page_height_pt = _check_pdf(final_pdf, paper)
+    except ResumeGenerationError:
+        discard()
+        raise
     pdf_size = final_pdf.stat().st_size
-    final_media = reader.pages[0].mediabox if page_count == 1 else None
-    page_width_pt = float(final_media.width) if final_media is not None else 0.0
-    page_height_pt = float(final_media.height) if final_media is not None else 0.0
-    is_a4_portrait = (
-        page_count == 1
-        and abs(page_width_pt - 595.2756) <= 1.5
-        and abs(page_height_pt - 841.8898) <= 1.5
-    )
-    if page_count != 1 or not is_a4_portrait or not name or name.casefold() not in text.casefold():
-        final_pdf.unlink(missing_ok=True)
-        final_tex.unlink(missing_ok=True)
+    if page_count != 1 or not name or name.casefold() not in text.casefold():
+        discard()
         raise ResumeGenerationError("Generated PDF failed page-count or candidate-name text-layer validation.")
     if email and email.casefold() not in text.casefold():
-        final_pdf.unlink(missing_ok=True)
-        final_tex.unlink(missing_ok=True)
+        discard()
         raise ResumeGenerationError("Generated PDF text extraction did not preserve the profile email address.")
     if pdf_size > 2_400_000:
-        final_pdf.unlink(missing_ok=True)
-        final_tex.unlink(missing_ok=True)
+        discard()
         raise ResumeGenerationError("Generated PDF exceeds the 2.4 MB target used to stay below Greenhouse's documented 2.5 MB parse limit.")
+
+    headings = [title for title, _ in chosen_sections if title != "_header"]
+    check = parse_check(
+        text, name=name, email=email, phone=phone, headings=headings,
+        entries=content.entries,
+        expects_bullets=any(
+            not isinstance(line, (EntryTitle, EntryMeta)) for title, lines in chosen_sections
+            if title not in {"_header", "Skills", "Languages", "Summary"} for line in lines
+        ),
+    )
+    if not check["passed"]:
+        discard()
+        raise ResumeGenerationError("ATS parse check failed: " + "; ".join(check["failures"]))
+
+    keyword_result = coverage(text, content.scorer.keywords, profile).as_dict()
     digest = hashlib.sha256(final_pdf.read_bytes()).hexdigest()
+
+    # DOCX twin from the same sections. A DOCX problem never blocks the PDF.
+    docx_path: Path | None = output_dir / "resume.docx"
+    docx_validation: dict[str, Any]
+    try:
+        render_docx(chosen_sections, docx_path, paper=paper, title=metadata["pdftitle"], author=name, subject=metadata["pdfsubject"])
+        docx_validation = validate_docx(docx_path, name=name, email=email, headings=headings)
+        if not docx_validation["passed"]:
+            raise ResumeGenerationError("; ".join(docx_validation["failures"]))
+        try:
+            docx_path.chmod(0o600)
+        except OSError:
+            pass
+    except Exception as exc:  # noqa: BLE001 - PDF is still valid
+        logger.warning("DOCX twin skipped: %s", exc)
+        if docx_path is not None:
+            docx_path.unlink(missing_ok=True)
+        docx_path = None
+        docx_validation = {"passed": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+
     validation = {
         "page_count": page_count,
-        "paper": "A4 portrait",
+        "paper": PAPERS[paper]["label"],
         "page_width_pt": round(page_width_pt, 2),
         "page_height_pt": round(page_height_pt, 2),
         "engine": Path(engine).name,
@@ -480,6 +693,11 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
         "contains_images": False,
         "omitted_evidence_count": len(chosen_omitted),
         "omitted_evidence_preview": chosen_omitted[:12],
-        "layout_note": "A one-page, single-column, text-selectable layout. ATS parsing varies by vendor; no universal pass is guaranteed.",
+        "parse_check": check,
+        "docx_validation": docx_validation,
+        "compile_count": compiles,
+        "duration_seconds": round(time.monotonic() - started, 2),
+        "layout_note": "ATS-readability checks passed (one page, single column, text-selectable). ATS parsing varies by vendor; no universal pass is guaranteed.",
     }
-    return ResumeArtifact(final_tex, final_pdf, digest, page_count, validation)
+    logger.info("Resume generated: %d compile(s), %.1fs, layout %s", compiles, validation["duration_seconds"], selected_layout[0])
+    return ResumeArtifact(final_tex, final_pdf, digest, page_count, validation, docx_path, keyword_result)

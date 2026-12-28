@@ -153,7 +153,8 @@ def _run_item(monkeypatch, tmp_path, *, skip_research):
         root = tmp_path
         tex, pdf = root / "resume.tex", root / "resume.pdf"
         tex.write_text("t"); pdf.write_bytes(b"p")
-        return SimpleNamespace(latex_path=tex, pdf_path=pdf, pdf_sha256="x" * 64, page_count=1, ats_validation={})
+        return SimpleNamespace(latex_path=tex, pdf_path=pdf, pdf_sha256="x" * 64, page_count=1, ats_validation={},
+                               docx_path=None, keyword_coverage={"pct": 50.0})
 
     monkeypatch.setattr(w, "research_company_role", research)
     monkeypatch.setattr(w, "generate_one_page_resume", generate)

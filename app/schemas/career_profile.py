@@ -173,10 +173,19 @@ class JobPreferences(ProfileSection):
         return self
 
 
+class TextVariant(ProfileSection):
+    """A user-approved, verbatim alternative; resumes pick the best match for a job."""
+
+    label: str = Field(default="", max_length=100)
+    text: Annotated[str, Field(min_length=1, max_length=10_000)]
+
+
 class CareerProfileData(ProfileSection):
     personal: PersonalDetails = Field(default_factory=PersonalDetails)
     professional_headline: str | None = Field(default=None, max_length=300)
     professional_summary: str | None = Field(default=None, max_length=10_000)
+    summary_variants: list[TextVariant] = Field(default_factory=list, max_length=10)
+    headline_variants: list[TextVariant] = Field(default_factory=list, max_length=10)
     skills: list[ShortText] = Field(default_factory=list, max_length=300)
     languages: list[ShortText] = Field(default_factory=list, max_length=100)
     education: list[EducationEntry] = Field(default_factory=list, max_length=100)
