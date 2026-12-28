@@ -10,3 +10,40 @@ __pycache__/
 
 # Private master resumes and generated LaTeX/PDF artifacts
 /data/private/resumes/
+# Story Studio generated assets
+story-studio-output/
+story_studio_output/
+**/renders/
+**/generated/
+**/cache/
+
+# Blender temporary files
+*.blend1
+*.blend2
+
+# Python backups and bytecode
+*.bak
+*.orig
+*.before-*
+__pycache__/
+*.py[cod]
+
+# Model weights and voice models
+*.safetensors
+*.onnx
+*.ckpt
+*.pt
+*.pth
+
+# Home AI / Story Studio temporary files
+*.bak
+*.bak-*
+*.orig
+*.before-*
+*.pre_quality
+__pycache__/
+*.py[cod]
+
+# Generated Story Studio output
+story-studio-output/
+story_studio_output/

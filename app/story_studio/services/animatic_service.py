@@ -169,6 +169,8 @@ def _shot_rows(package: dict[str, Any]) -> list[dict[str, Any]]:
                 "camera_motion": str(shot.get("camera_motion") or ""),
                 "visual_action": str(shot.get("visual_action") or ""),
                 "character_action": str(shot.get("character_action") or ""),
+                "blocking": shot.get("blocking") if isinstance(shot.get("blocking"), dict) else {},
+                "interaction": shot.get("interaction") if isinstance(shot.get("interaction"), dict) else {},
             })
     if not rows:
         raise AnimaticError("No valid storyboard shots were found.")
@@ -224,6 +226,13 @@ async def _render_blender_shots(
                 "character_action": row["character_action"],
                 "camera_motion": row["camera_motion"],
                 "framing": row["framing"],
+                "scene_id": row["scene"],
+                "location": row["location"],
+                "time_of_day": row["time_of_day"],
+                "mood": row["mood"],
+                "visual_action": row["visual_action"],
+                "blocking": row.get("blocking", {}),
+                "interaction": row.get("interaction", {}),
             } for i, row in enumerate(rows, start=1)
         ],
     }
@@ -236,8 +245,11 @@ async def _render_blender_shots(
     for i in range(1, len(rows) + 1):
         sequence = output_root / f"shot_{i:03d}" / "frame_"
         first = sequence.parent / "frame_000001.png"
+        poster = job_dir / f"shot_{i:03d}" / "scene.png"
         if not first.is_file():
             raise AnimaticError(f"Blender did not render frames for shot {i}.")
+        if not poster.is_file() or poster.stat().st_size == 0:
+            raise AnimaticError(f"Blender did not create a poster image for shot {i}.")
         sequences.append(sequence)
     return sequences
 
@@ -272,7 +284,14 @@ async def render_animatic(job_id: str) -> None:
             blender_sequences = await _render_blender_shots(
                 job_dir=job_dir, rows=rows, width=width, height=height, settings=settings
             )
-            _write_status(job_dir, stage="blender_animation", progress=65, completed_shots=len(rows))
+            image_paths = [
+                job_dir / f"shot_{index:03d}" / "scene.png"
+                for index in range(1, len(rows) + 1)
+            ]
+            _write_status(
+                job_dir, stage="blender_animation", progress=65,
+                completed_shots=len(rows), image_count=len(image_paths),
+            )
         else:
             for index, row in enumerate(rows, start=1):
                 shot_dir = job_dir / f"shot_{index:03d}"
@@ -339,38 +358,7 @@ async def render_animatic(job_id: str) -> None:
                 completed_shots=index,
             )
 
-        _write_status(
-            job_dir, stage="rendering_video", progress=68,
-            shot_images=[f"/pwa/story-studio/animatics/{job_id}/shots/{i}" for i in range(1, len(image_paths) + 1)],
-        )
-        for index, (row, image_path) in enumerate(zip(rows, image_paths), start=1):
-            shot_dir = job_dir / f"shot_{index:03d}"
-            duration = row["duration"]
-            fade = min(0.4, duration / 4)
-            frames = max(1, round(duration * 24))
-            segment = shot_dir / "segment.mp4"
-            vf = (
-                f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-                f"crop={width}:{height},"
-                f"zoompan=z='min(zoom+0.0007,1.07)':"
-                f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-                f"d={frames}:s={width}x{height}:fps=24,"
-                f"fade=t=in:st=0:d={fade:.3f},"
-                f"fade=t=out:st={max(0, duration-fade):.3f}:d={fade:.3f}"
-            )
-            await _run([
-                ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                "-loop", "1", "-framerate", "24", "-i", str(image_path),
-                "-vf", vf, "-t", f"{duration:.3f}", "-an",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22",
-                "-pix_fmt", "yuv420p", "-r", "24", str(segment),
-            ], timeout=max(90, int(duration * 12)))
-            segments.append(segment)
-            _write_status(
-                job_dir, stage="rendering_video", progress=round(68 + index / len(rows) * 12),
-                completed_shots=index,
-            )
-
+        concat_file = job_dir / "segments.txt"
         concat_file.write_text(
             "".join(f"file '{str(path).replace(chr(39), chr(39)+chr(92)+chr(39)+chr(39))}'\n" for path in segments),
             encoding="utf-8",
