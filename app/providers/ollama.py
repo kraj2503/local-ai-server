@@ -54,7 +54,7 @@ class OllamaProvider:
 
     def _get_context_length(self, model: str) -> int:
         context_lengths = {
-            "qwen3.5:4b": 100_000,
+            "qwen3.5:4b": 49_152,
             "qwen3:8b": 40_960,
         }
         return context_lengths.get(model, 8192)

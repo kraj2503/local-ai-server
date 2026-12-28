@@ -69,3 +69,4 @@ class StoryStudioEpisode(Base):
         DateTime(timezone=True), server_default=func.now(),
         onupdate=func.now(), nullable=False
     )
+    animatic_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)

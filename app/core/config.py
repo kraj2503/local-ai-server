@@ -38,12 +38,28 @@ class Settings(BaseSettings):
         "/home/raj/homeai-story-studio/voice/en_US-lessac-medium.onnx"
     )
     story_studio_ffmpeg_binary: str = "ffmpeg"
+    # Blender animation renderer. Disabled until the external Hero Boy scene is verified.
+    story_studio_blender_enabled: bool = False
+    story_studio_blender_executable: Path = Path("/usr/bin/blender")
+    story_studio_blender_scene: Path = Path("/home/raj/homeai-story-studio/scenes/hero_boy_studio_v5.blend")
+    story_studio_blender_script: Path = Path("scripts/story_studio_blender_render.py")
+    story_studio_blender_timeout_seconds: int = Field(default=1800, ge=60, le=7200)
     story_studio_voice_output_dir: Path = Path(
         "/home/raj/homeai-story-studio/voice/generated"
     )
     story_studio_voice_timeout_seconds: int = Field(default=120, ge=10, le=600)
     story_studio_voice_pitch_semitones: float = Field(default=3.0, ge=-12, le=12)
     story_studio_voice_speed: float = Field(default=1.1, ge=0.5, le=2.0)
+
+    # Local Stable Diffusion.cpp server; bind the engine to loopback on the Dell.
+    story_studio_image_base_url: str = "http://127.0.0.1:8368"
+    story_studio_image_api_key: SecretStr | None = None
+    story_studio_image_timeout_seconds: int = Field(default=600, ge=60, le=1800)
+    story_studio_image_width: int = Field(default=512, ge=256, le=1024)
+    story_studio_image_height: int = Field(default=512, ge=256, le=1024)
+    story_studio_image_steps: int = Field(default=15, ge=5, le=50)
+    story_studio_image_sampler: str = "euler_a"
+    story_studio_default_visual_style: str = "cinematic stylized 3D animation"
 
     # Private resume artefacts; never place these under the public web directory.
     resume_storage_dir: Path = Path("data/private/resumes")

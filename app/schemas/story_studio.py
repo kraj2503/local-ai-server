@@ -113,3 +113,4 @@ class EpisodeResponse(BaseModel):
     narration_speed: float | None
     created_at: datetime
     updated_at: datetime
+    animatic_job_id: str | None

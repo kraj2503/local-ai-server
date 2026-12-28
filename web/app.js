@@ -3397,3 +3397,264 @@ async function boot() {
 }
 
 boot();
+
+
+// ---------------------------------------------------------------------------
+// Story Studio AI generation runs
+// ---------------------------------------------------------------------------
+
+let storyActiveGenerationRunId = null;
+let storyGenerationPollTimer = null;
+
+async function storyPollAnimatic(jobId) {
+  const result = $("storyGenerationResult");
+  try {
+    const job = await api(`/story-studio/animatics/${jobId}`);
+    let status = result.querySelector("#storyAnimaticStatus");
+    if (!status) {
+      status = document.createElement("p");
+      status.id = "storyAnimaticStatus";
+      status.className = "muted small";
+      result.append(status);
+    }
+    status.textContent = `Animatic: ${job.status} · ${job.stage || "working"}${job.progress != null ? ` · ${job.progress}%` : ""}`;
+    if (job.status === "succeeded") {
+      let video = result.querySelector("#storyAnimaticVideo");
+      if (!video) {
+        video = document.createElement("video");
+        video.id = "storyAnimaticVideo";
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        video.className = "story-animatic-video";
+        result.append(video);
+      }
+      video.src = job.video_url;
+      let link = result.querySelector("#storyAnimaticDownload");
+      if (!link) {
+        link = document.createElement("a");
+        link.id = "storyAnimaticDownload";
+        link.className = "secondary-button";
+        link.textContent = "Open / download MP4";
+        link.target = "_blank";
+        link.rel = "noopener";
+        result.append(link);
+      }
+      link.href = job.video_url;
+      if (Array.isArray(job.shot_images) && job.shot_images.length) {
+        let gallery = result.querySelector("#storyAnimaticImages");
+        if (!gallery) {
+          gallery = document.createElement("div");
+          gallery.id = "storyAnimaticImages";
+          gallery.className = "story-animatic-images";
+          result.append(gallery);
+        }
+        gallery.replaceChildren();
+        for (const imageUrl of job.shot_images) {
+          const image = document.createElement("img");
+          image.loading = "lazy";
+          image.alt = "Generated storyboard shot";
+          image.src = imageUrl;
+          gallery.append(image);
+        }
+      }
+      return;
+    }
+    if (job.status === "failed") {
+      status.classList.add("error");
+      status.textContent = `Animatic failed: ${job.error || "Unknown rendering error"}`;
+      return;
+    }
+    window.setTimeout(() => storyPollAnimatic(jobId), 2500);
+  } catch (error) {
+    const status = result.querySelector("#storyAnimaticStatus") || document.createElement("p");
+    status.id = "storyAnimaticStatus";
+    status.className = "error small";
+    status.textContent = `Could not refresh animatic: ${error.message}`;
+    if (!status.isConnected) result.append(status);
+  }
+}
+
+async function storyStartAnimatic(run, button) {
+  button.disabled = true;
+  button.textContent = "Queueing animatic…";
+  try {
+    const job = await api(`/story-studio/runs/${run.id}/animatic`, { method: "POST" });
+    storyPollAnimatic(job.id);
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = "Create animatic MP4";
+    toast(`Could not start animatic: ${error.message}`);
+  }
+}
+
+function storyRenderGenerationRun(run) {
+  const status = $("storyGenerationStatus");
+  const result = $("storyGenerationResult");
+  status.textContent = `Run ${run.status} · stage: ${run.current_stage} · attempts: ${run.attempt_count}`;
+  result.replaceChildren();
+  result.classList.remove("hidden");
+  if (run.error) {
+    const error = document.createElement("p");
+    error.className = "error";
+    error.textContent = run.error;
+    result.append(error);
+  }
+  if (run.output) {
+    const output = run.output;
+    const heading = document.createElement("h4");
+    heading.textContent = output.title || "Generated package";
+    const synopsis = document.createElement("p");
+    synopsis.textContent = output.synopsis || "";
+    const summary = document.createElement("p");
+    summary.className = "muted small";
+    const shotCount = (output.scenes || []).reduce((total, scene) => total + (scene.shots || []).length, 0);
+    summary.textContent = `${(output.scenes || []).length} scenes · ${shotCount} shots · ${output.characters?.length || 0} characters`;
+    result.append(heading, synopsis, summary);
+    const animaticButton = document.createElement("button");
+    animaticButton.type = "button";
+    animaticButton.className = "primary-button";
+    animaticButton.textContent = "Create animatic MP4";
+    animaticButton.addEventListener("click", () => storyStartAnimatic(run, animaticButton));
+    result.append(animaticButton);
+    for (const scene of output.scenes || []) {
+      const sceneHeading = document.createElement("h5");
+      sceneHeading.textContent = `Scene ${scene.scene_number}: ${scene.location}`;
+      result.append(sceneHeading);
+      for (const shot of scene.shots || []) {
+        const shotText = document.createElement("p");
+        shotText.textContent = `Shot ${shot.shot_number} · ${shot.duration_seconds}s · ${shot.framing}: ${shot.visual_action}`;
+        result.append(shotText);
+      }
+    }
+  }
+  if (run.status === "awaiting_review") {
+    const approve = document.createElement("button");
+    approve.type = "button";
+    approve.className = "primary-button";
+    approve.textContent = "Apply to episode";
+    approve.addEventListener("click", async () => {
+      approve.disabled = true;
+      try {
+        const episode = await api(`/story-studio/runs/${run.id}/approve`, { method: "POST" });
+        storyEpisodes = storyEpisodes.map((item) => item.id === episode.id ? episode : item);
+        await selectStoryEpisode(episode.id);
+        storySetStatus("Approved generated story package.");
+        toast("Generated package applied to episode.");
+        approve.remove();
+      } catch (error) {
+        approve.disabled = false;
+        toast(`Could not apply package: ${error.message}`);
+      }
+    });
+    result.append(approve);
+  }
+  if (["queued", "running"].includes(run.status)) {
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "secondary-button";
+    cancel.textContent = "Cancel run";
+    cancel.addEventListener("click", async () => {
+      cancel.disabled = true;
+      try {
+        const updated = await api(`/story-studio/runs/${run.id}/cancel`, { method: "POST" });
+        storyRenderGenerationRun(updated);
+      } catch (error) {
+        cancel.disabled = false;
+        toast(`Could not cancel run: ${error.message}`);
+      }
+    });
+    result.append(cancel);
+  }
+}
+
+async function storyPollGenerationRun(runId) {
+  if (storyGenerationPollTimer) clearTimeout(storyGenerationPollTimer);
+  try {
+    const run = await api(`/story-studio/runs/${runId}`);
+    if (run.episode_id !== storySelectedEpisodeId) return;
+    storyRenderGenerationRun(run);
+    if (["queued", "running"].includes(run.status)) {
+      storyGenerationPollTimer = setTimeout(() => storyPollGenerationRun(runId), 2500);
+    }
+  } catch (error) {
+    $("storyGenerationStatus").textContent = `Could not refresh run: ${error.message}`;
+  }
+}
+
+$("storyGeneratePackageButton").addEventListener("click", async () => {
+  if (!storySelectedEpisodeId) return;
+  const brief = $("storyGenerationBrief").value.trim();
+  if (brief.length < 10) {
+    toast("Add a creative brief of at least 10 characters.");
+    return;
+  }
+  const button = $("storyGeneratePackageButton");
+  storySetBusy(button, true, "Queueing…");
+  try {
+    const run = await api(`/story-studio/episodes/${storySelectedEpisodeId}/runs`, {
+      method: "POST",
+      body: JSON.stringify({
+        mode: $("storyGenerationMode").value,
+        brief,
+        target_duration_seconds: Number($("storyGenerationDuration").value),
+        aspect_ratio: $("storyGenerationAspect").value,
+        visual_style: "stylized 3D animation",
+      }),
+    });
+    storyActiveGenerationRunId = run.id;
+    storyRenderGenerationRun(run);
+    storyPollGenerationRun(run.id);
+  } catch (error) {
+    toast(`Could not start generation: ${error.message}`);
+  } finally {
+    storySetBusy(button, false);
+  }
+});
+
+  // Restore the saved animatic whenever this episode is reopened.
+  const animaticResult = $("storyGenerationResult");
+  animaticResult.replaceChildren();
+  animaticResult.classList.add("hidden");
+  if (episode.animatic_job_id) {
+    animaticResult.classList.remove("hidden");
+    storyPollAnimatic(episode.animatic_job_id);
+  }
+
+  // Existing jobs are attached explicitly; never infer an episode from its title.
+  let attachPanel = $("storyEpisodeAnimaticAttach");
+  if (!attachPanel) {
+    attachPanel = document.createElement("div");
+    attachPanel.id = "storyEpisodeAnimaticAttach";
+    attachPanel.className = "form-actions";
+    const attachButton = document.createElement("button");
+    attachButton.type = "button";
+    attachButton.className = "secondary-button";
+    attachButton.textContent = "Attach existing animatic";
+    attachButton.addEventListener("click", async () => {
+      const jobId = window.prompt("Enter the completed animatic job ID:");
+      if (!jobId) return;
+      const selectedId = storySelectedEpisodeId;
+      attachButton.disabled = true;
+      try {
+        const attached = await api(`/story-studio/episodes/${selectedId}/animatic`, {
+          method: "POST",
+          body: JSON.stringify({ job_id: jobId.trim() }),
+        });
+        const selectedEpisode = storyEpisodes.find((item) => item.id === selectedId);
+        if (selectedEpisode) selectedEpisode.animatic_job_id = attached.animatic_job_id;
+        if (storySelectedEpisodeId === selectedId) {
+          animaticResult.replaceChildren();
+          animaticResult.classList.remove("hidden");
+          storyPollAnimatic(attached.animatic_job_id);
+        }
+        toast("Animatic attached to episode.");
+      } catch (error) {
+        toast(`Could not attach animatic: ${error.message}`);
+      } finally {
+        attachButton.disabled = false;
+      }
+    });
+    attachPanel.append(attachButton);
+    $("storyEpisodeEditor").append(attachPanel);
+  }

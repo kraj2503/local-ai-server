@@ -20,11 +20,13 @@ from app.api.routes import job_assistant_discovery
 from app.api.routes import smart_home
 from app.api.routes import resume_manager
 from app.api.routes import story_studio
+from app.api.routes import story_studio_animatic
 from app.job_assistant.scheduling import ensure_default_discovery_schedule
 from app.services.resume_manager_worker import ResumeManagerWorker
 
 # Importing this module registers the available task handlers.
 import app.scheduler.tasks  # noqa: F401
+import app.scheduler.story_studio_tasks  # noqa: F401
 import app.job_assistant.tasks  # noqa: F401
 
 
@@ -113,6 +115,7 @@ app.include_router(job_assistant_discovery.router)
 app.include_router(smart_home.router)
 app.include_router(resume_manager.router)
 app.include_router(story_studio.router)
+app.include_router(story_studio_animatic.router)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_DIR.mkdir(parents=True, exist_ok=True)

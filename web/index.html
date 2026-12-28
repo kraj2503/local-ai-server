@@ -641,6 +641,34 @@
                     <button id="storyDeleteEpisodeButton" class="secondary-button" type="button">Delete episode</button>
                   </div>
 
+                  <section class="story-generation-panel panel">
+                    <div class="eyebrow">AI PRE-PRODUCTION</div>
+                    <h3>Generate story & storyboard</h3>
+                    <label for="storyGenerationBrief">Creative brief</label>
+                    <textarea id="storyGenerationBrief" rows="3" maxlength="8000" placeholder="Premise, characters, conflict, tone, ending…"></textarea>
+                    <div class="story-generation-options">
+                      <label>Mode
+                        <select id="storyGenerationMode">
+                          <option value="assisted" selected>Assisted · review before applying</option>
+                          <option value="automated">Automated · apply validated script</option>
+                        </select>
+                      </label>
+                      <label>Duration (seconds)
+                        <input id="storyGenerationDuration" type="number" min="15" max="600" value="60">
+                      </label>
+                      <label>Aspect ratio
+                        <select id="storyGenerationAspect">
+                          <option value="9:16" selected>9:16 · vertical</option>
+                          <option value="16:9">16:9 · landscape</option>
+                          <option value="1:1">1:1 · square</option>
+                        </select>
+                      </label>
+                    </div>
+                    <button id="storyGeneratePackageButton" class="primary-button" type="button">Generate package</button>
+                    <p id="storyGenerationStatus" class="muted small" role="status">Creates a script, narration draft, scenes and shot plan.</p>
+                    <div id="storyGenerationResult" class="hidden"></div>
+                  </section>
+
                   <form id="storyEpisodeEditForm">
                     <div class="profile-field">
                       <label for="storyEpisodeEditTitle">Episode title</label>

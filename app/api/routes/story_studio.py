@@ -322,3 +322,144 @@ async def download_narration(narration_id: str, track: str):
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+# Durable generation runs -----------------------------------------------------
+from datetime import datetime, timezone
+from app.db.models.story_studio_run import StoryStudioRun
+from app.db.models.scheduled_job import ScheduledJob
+from app.schemas.story_studio_generation import (
+    StoryStudioRunCreate,
+    StoryStudioRunResponse,
+)
+
+
+@router.post(
+    "/episodes/{episode_id}/runs",
+    response_model=StoryStudioRunResponse,
+    status_code=202,
+)
+async def create_generation_run(
+    episode_id: uuid.UUID,
+    payload: StoryStudioRunCreate,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+):
+    verify_same_origin(request)
+    episode = await session.get(StoryStudioEpisode, episode_id)
+    if episode is None:
+        raise HTTPException(status_code=404, detail="Story Studio episode not found.")
+
+    run = StoryStudioRun(
+        project_id=episode.project_id,
+        episode_id=episode.id,
+        mode=payload.mode,
+        status="queued",
+        current_stage="queued",
+        request=payload.model_dump(),
+    )
+    session.add(run)
+    await session.flush()
+    job = ScheduledJob(
+        name=f"Story Studio generation: {episode.title}",
+        description="Generate and validate a Story Studio script and storyboard.",
+        task_type="story_studio_generate",
+        payload={"run_id": str(run.id)},
+        schedule_type="once",
+        scheduled_at=datetime.now(timezone.utc),
+        timezone="UTC",
+        is_active=True,
+        next_run_at=datetime.now(timezone.utc),
+        max_retries=2,
+        retry_delay_seconds=30,
+    )
+    session.add(job)
+    await session.commit()
+    await session.refresh(run)
+    return run
+
+
+@router.get("/runs/{run_id}", response_model=StoryStudioRunResponse)
+async def get_generation_run(
+    run_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+):
+    run = await session.get(StoryStudioRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Story Studio run not found.")
+    return run
+
+
+@router.get(
+    "/episodes/{episode_id}/runs",
+    response_model=list[StoryStudioRunResponse],
+)
+async def list_generation_runs(
+    episode_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+):
+    episode = await session.get(StoryStudioEpisode, episode_id)
+    if episode is None:
+        raise HTTPException(status_code=404, detail="Story Studio episode not found.")
+    result = await session.scalars(
+        select(StoryStudioRun)
+        .where(StoryStudioRun.episode_id == episode_id)
+        .order_by(StoryStudioRun.created_at.desc())
+    )
+    return list(result.all())
+
+
+@router.post("/runs/{run_id}/cancel", response_model=StoryStudioRunResponse)
+async def cancel_generation_run(
+    run_id: uuid.UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+):
+    verify_same_origin(request)
+    run = await session.get(StoryStudioRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Story Studio run not found.")
+    if run.status in {"queued", "running"}:
+        run.status = "cancelled"
+        run.current_stage = "cancelled"
+        run.finished_at = datetime.now(timezone.utc)
+        result = await session.scalars(
+            select(ScheduledJob).where(
+                ScheduledJob.task_type == "story_studio_generate",
+                ScheduledJob.payload["run_id"].as_string() == str(run.id),
+                ScheduledJob.is_active.is_(True),
+            )
+        )
+        for job in result.all():
+            job.is_active = False
+    await session.commit()
+    await session.refresh(run)
+    return run
+
+
+@router.post("/runs/{run_id}/approve", response_model=EpisodeResponse)
+async def approve_generation_run(
+    run_id: uuid.UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+):
+    verify_same_origin(request)
+    run = await session.get(StoryStudioRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Story Studio run not found.")
+    if run.status != "awaiting_review" or not run.output:
+        raise HTTPException(status_code=409, detail="Run is not awaiting review.")
+    episode = await session.get(StoryStudioEpisode, run.episode_id)
+    if episode is None:
+        raise HTTPException(status_code=404, detail="Target episode no longer exists.")
+    episode.title = run.output["title"]
+    episode.synopsis = run.output["synopsis"]
+    episode.story_text = run.output["story_text"]
+    episode.narration_text = run.output["narration_text"]
+    episode.status = "scripted"
+    run.status = "succeeded"
+    run.current_stage = "approved"
+    run.finished_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(episode)
+    return episode

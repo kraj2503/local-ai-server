@@ -1,0 +1,19 @@
+[Unit]
+Description=Home AI Story Studio Stable Diffusion Image Engine
+After=network.target
+
+[Service]
+Type=simple
+User=raj
+Group=raj
+SupplementaryGroups=render video
+WorkingDirectory=/home/raj/homeai-story-studio/image-engine/src/stable-diffusion.cpp
+Environment=HOME=/home/raj
+ExecStart=/home/raj/homeai-story-studio/image-engine/src/stable-diffusion.cpp/build/bin/sd-server --listen-ip 127.0.0.1 --listen-port 8368 -m /home/raj/homeai-story-studio/image-engine/src/stable-diffusion.cpp/models/checkpoints/v1-5-pruned-emaonly.safetensors --backend te=cpu,vae=cpu,diffusion=vulkan1 --max-vram vulkan1=5 --eager-load
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=180
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target
