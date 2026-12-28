@@ -13,6 +13,12 @@ from app.job_assistant.matching import SKILL_ALIASES, STOP_WORDS
 from app.job_assistant.normalization import normalize_text
 
 _TITLE_NOISE = STOP_WORDS | {"engineer", "developer", "remote", "hybrid", "onsite", "full", "time", "part", "contract"}
+# Role/filler words that are not skills; they would only create bogus "gaps".
+_GENERIC = {
+    "api", "apis", "integration", "integrations", "stack", "platform", "software", "system", "systems",
+    "development", "engineering", "experience", "skills", "full", "senior", "junior", "lead",
+    "application", "applications", "team", "product", "services", "service",
+}
 _LIGATURES = "\ufb00\ufb01\ufb02\ufb03\ufb04"
 
 
@@ -51,7 +57,7 @@ def extract_job_keywords(job: dict[str, Any], extra_vocabulary: Iterable[str] = 
     def add(label: str, weight: int) -> None:
         label = str(label or "").strip()
         canonical = canonical_form(label)
-        if len(canonical) < 2 or canonical in _TITLE_NOISE and weight < 3:
+        if len(canonical) < 2 or canonical in _GENERIC or (canonical in _TITLE_NOISE and weight < 3):
             return
         existing = found.get(canonical)
         if existing is None or existing.weight < weight:
@@ -218,7 +224,8 @@ def parse_check(
         position = max(position, match.start())
     for title, where, dates in entries or []:
         t, w, d = " ".join(title.split()), " ".join(where.split()), " ".join(dates.split())
-        ti, wi = flat.find(t), flat.find(w) if w else 0
+        ti = flat.find(t)
+        wi = flat.find(w, max(ti, 0)) if w else 0
         if ti < 0 or (w and wi < 0) or (d and d not in flat):
             warnings.append(f"entry '{t[:40]}' not fully recoverable")
         elif w and not 0 <= wi - ti <= len(t) + 8:

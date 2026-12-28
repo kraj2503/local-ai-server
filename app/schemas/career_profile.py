@@ -180,12 +180,25 @@ class TextVariant(ProfileSection):
     text: Annotated[str, Field(min_length=1, max_length=10_000)]
 
 
+class SkillGroup(ProfileSection):
+    """A labelled skill line exactly as the candidate groups it, e.g. "Backend: FastAPI, Kafka"."""
+
+    label: str = Field(min_length=1, max_length=100)
+    items: list[ShortText] = Field(default_factory=list, max_length=100)
+
+    @field_validator("items", mode="before")
+    @classmethod
+    def clean_items(cls, values: list[str]) -> list[str]:
+        return _clean_string_list(values)
+
+
 class CareerProfileData(ProfileSection):
     personal: PersonalDetails = Field(default_factory=PersonalDetails)
     professional_headline: str | None = Field(default=None, max_length=300)
     professional_summary: str | None = Field(default=None, max_length=10_000)
     summary_variants: list[TextVariant] = Field(default_factory=list, max_length=10)
     headline_variants: list[TextVariant] = Field(default_factory=list, max_length=10)
+    skill_groups: list[SkillGroup] = Field(default_factory=list, max_length=20)
     skills: list[ShortText] = Field(default_factory=list, max_length=300)
     languages: list[ShortText] = Field(default_factory=list, max_length=100)
     education: list[EducationEntry] = Field(default_factory=list, max_length=100)

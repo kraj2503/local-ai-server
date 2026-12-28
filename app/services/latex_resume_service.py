@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 # Bump whenever generated output changes so cached artefacts are not reused.
-GENERATOR_VERSION = 2
+GENERATOR_VERSION = 3
 
 
 class ResumeGenerationError(RuntimeError):
@@ -54,6 +54,14 @@ def latex_escape(value: Any) -> str:
         "{": r"\{",
         "}": r"\}",
         "~": r"\textasciitilde{}",
+        # Glyphs missing from Latin Modern would otherwise be silently dropped (e.g. "~10" -> "10").
+        "\u223c": r"\textasciitilde{}",
+        "\u2248": r"\textasciitilde{}",
+        "\u00a0": " ",
+        "\u2009": " ",
+        "\u202f": " ",
+        "\u2212": "-",
+        "\u2011": "-",
         "^": r"\textasciicircum{}",
     }
     return "".join(replacements.get(char, char) for char in text)
@@ -73,10 +81,13 @@ _STATE_SUFFIX = re.compile(r"(?:,\s*|\s)(" + "|".join(_US_STATES) + r")\b(?:\s*\
 
 # Layouts tried in order; text stays verbatim and omitted facts are disclosed.
 LAYOUTS = [
-    ("10pt", False, {}),
-    ("9.5pt", True, {"max_skills": 18}),
-    ("9pt", True, {"max_skills": 14}),
-    ("9pt", True, {"max_skills": 10, "drop_summary": True}),
+    ("10pt", False, {"max_bullets": 4, "max_skills": 60}),
+    ("9.5pt", False, {"max_bullets": 4, "max_skills": 60}),
+    ("9.5pt", True, {"max_bullets": 4, "max_skills": 60}),
+    ("9.5pt", True, {"max_bullets": 3, "max_skills": 60}),
+    ("9pt", True, {"max_bullets": 3, "max_skills": 60}),
+    ("9pt", True, {"max_bullets": 2, "max_skills": 60}),
+    ("9pt", True, {"max_bullets": 2, "max_skills": 45, "drop_summary": True}),
 ]
 _layout_hint = 0  # layout that fit the previous job; guides the first attempt for borderline content
 
@@ -171,6 +182,9 @@ def build_resume_content(
     *,
     boost: set[str] | None = None,
     date_format: str | None = None,
+    max_bullets: int = 4,
+    max_skills: int = 60,
+    drop_summary: bool = False,
 ) -> ResumeContent:
     """Build content only from verified fields; ranking never writes or paraphrases claims."""
     date_format = date_format or _setting("resume_date_format", "mm/yyyy")
@@ -199,8 +213,10 @@ def build_resume_content(
     summary = _pick_variant(
         str(profile.get("professional_summary") or "").strip(), profile.get("summary_variants") or [], scorer
     )
-    if summary:
+    if summary and not drop_summary:
         sections.append(("Summary", [summary]))
+    elif summary:
+        omitted.append(f"Summary: {summary[:100]}")
 
     # Keep both explicitly listed skills and technologies recorded against real
     # experience/projects. This mirrors the existing matcher's evidence sources.
@@ -223,10 +239,34 @@ def build_resume_content(
     # Skills are selected and ordered by weighted JD relevance; the wording is unchanged
     # except exact synonyms of a required JD term, e.g. "AWS (Amazon Web Services)".
     ordered_skills = sorted(enumerate(skills), key=lambda pair: (-rank(pair[1]), pair[0]))
-    selected_skills = [scorer.alias_surface(skill) for _, skill in ordered_skills[:22]]
-    omitted.extend(f"Skill: {skill}" for _, skill in ordered_skills[22:])
+    selected_skills = [scorer.alias_surface(skill) for _, skill in ordered_skills[:max_skills]]
+    omitted.extend(f"Skill: {skill}" for _, skill in ordered_skills[max_skills:])
+    skill_lines: list[str] = []
+    groups = [g for g in (profile.get("skill_groups") or []) if isinstance(g, dict) and g.get("items")]
+    if groups:
+        # Keep the candidate's own grouping and wording; order groups and items by JD relevance.
+        scored = []
+        for position, group in enumerate(groups):
+            items = [str(i).strip() for i in group["items"] if str(i).strip()]
+            ranked_items = sorted(enumerate(items), key=lambda pair: (-rank(pair[1]), pair[0]))
+            scored.append((-max((rank(i) for i in items), default=0), position, str(group.get("label") or "").strip(), ranked_items))
+        scored.sort(key=lambda row: (row[0], row[1]))
+        budget = max_skills
+        for _, _, label, ranked_items in scored:
+            kept = [scorer.alias_surface(item) for _, item in ranked_items[:max(budget, 0)]]
+            omitted.extend(f"Skill: {item}" for _, item in ranked_items[max(budget, 0):])
+            budget -= len(kept)
+            if kept:
+                skill_lines.append(f"{label}: " + ", ".join(kept) if label else ", ".join(kept))
+    elif selected_skills:
+        skill_lines = ["  |  ".join(selected_skills)]
 
-    def build_entries(label: str, source_key: str, limit: int | None = None) -> list[str]:
+    def _recency(entry: dict[str, Any]) -> str:
+        if entry.get("is_current"):
+            return "9999-12-31"
+        return str(entry.get("end_date") or entry.get("start_date") or "")
+
+    def build_entries(label: str, source_key: str, limit: int | None = None, chronological: bool = False) -> list[str]:
         entries = list(profile.get(source_key) or [])
         ranked = []
         for index, entry in enumerate(entries):
@@ -239,10 +279,13 @@ def build_resume_content(
             ranked.append((-rank(evidence), index, entry))
         ranked.sort(key=lambda row: (row[0], row[1]))
         lines: list[str] = []
-        for position, (_, index, entry) in enumerate(ranked):
-            if limit is not None and position >= limit:
-                omitted.append(f"{label}: {entry.get('title') or entry.get('name') or 'entry'}")
-                continue
+        kept = ranked if limit is None else ranked[:limit]
+        for _, _, dropped in (ranked[limit:] if limit is not None else []):
+            omitted.append(f"{label}: {dropped.get('title') or dropped.get('name') or 'entry'}")
+        if chronological:
+            # Humans and ATS parsers expect reverse-chronological work history.
+            kept = sorted(kept, key=lambda row: _recency(row[2]), reverse=True)
+        for _, index, entry in kept:
             title = str(entry.get("title") or entry.get("name") or "").strip()
             company = str(entry.get("company") or "").strip()
             project_role = str(entry.get("role") or "").strip()
@@ -263,30 +306,39 @@ def build_resume_content(
             evidence_items = [str(x).strip() for x in (evidence_source or []) if str(x).strip()]
             if summary_text and summary_text not in evidence_items:
                 evidence_items.insert(0, summary_text)
+            original_order = {t: i for i, t in enumerate(evidence_items)}
             # Keep source wording verbatim. Rank evidence, never generate or inflate it.
             evidence_items = [t for _, t in sorted(enumerate(evidence_items), key=lambda pair: (-rank(pair[1]), pair[0]))]
-            lines.extend(evidence_items[:2])
-            omitted.extend(f"{label} evidence: {t[:100]}" for t in evidence_items[2:])
+            chosen = evidence_items[:max_bullets]
+            # Keep the candidate's own bullet order for the lines that survive.
+            lines.extend(sorted(chosen, key=lambda t: original_order.get(t, 0)) if original_order else chosen)
+            omitted.extend(f"{label} evidence: {t[:100]}" for t in evidence_items[max_bullets:])
             technologies = [str(x).strip() for x in (entry.get("technologies") or []) if str(x).strip()]
             if technologies:
-                technologies = [t for _, t in sorted(enumerate(technologies), key=lambda pair: (-rank(pair[1]), pair[0]))]
-                lines.append("Technologies: " + ", ".join(technologies[:8]))
-                omitted.extend(f"Technology: {x}" for x in technologies[8:])
+                shown = technologies[:10]  # the candidate's own order
+                tech_line = "Technologies: " + ", ".join(shown)
+                if label == "Projects":
+                    # Sits under the title, as on the source resume, not as a bullet.
+                    position_after_title = max(i for i, l in enumerate(lines) if isinstance(l, EntryTitle)) + 1 if any(isinstance(l, EntryTitle) for l in lines) else len(lines)
+                    lines.insert(position_after_title, EntryMeta(tech_line))
+                else:
+                    lines.append(tech_line)
+                omitted.extend(f"Technology: {x}" for x in technologies[10:])
             project_url = str(entry.get("url") or "").strip() if label == "Projects" else ""
             if project_url:
                 lines.append("Project URL: " + _display_url(project_url))
         return lines
 
     # Work experience has priority; internships share the standard "Experience" heading.
-    experience_lines = build_entries("Experience", "work_experience", limit=5)
-    experience_lines += build_entries("Internships", "internships", limit=1)
+    experience_lines = build_entries("Experience", "work_experience", limit=5, chronological=True)
+    experience_lines += build_entries("Internships", "internships", limit=1, chronological=True)
     if experience_lines:
         sections.append(("Experience", experience_lines))
     project_lines = build_entries("Projects", "projects", limit=3)
     if project_lines:
         sections.append(("Projects", project_lines))
-    if selected_skills:
-        sections.append(("Skills", ["  |  ".join(selected_skills)]))
+    if skill_lines:
+        sections.append(("Skills", skill_lines))
 
     education_lines: list[str] = []
     for entry in profile.get("education") or []:
@@ -298,14 +350,14 @@ def build_resume_content(
             education_lines.append(EntryTitle(heading))
         dates = _join((_date_label(entry.get("start_date"), date_format), _date_label(entry.get("end_date"), date_format)), " - ")
         where = _join((institution if degree else "", str(entry.get("location") or "")), " | ")
-        meta = _join((where, dates), " | ")
+        grade = str(entry.get("grade") or "").strip()
+        if grade and not re.search(r"[A-Za-z]", grade):
+            grade = f"Grade: {grade}"
+        meta = _join((where, dates, grade), " | ")
         if meta:
             education_lines.append(EntryMeta(meta))
         if heading:
             entries_for_check.append((heading, where, dates))
-        grade = str(entry.get("grade") or "").strip()
-        if grade:
-            education_lines.append(grade)
         education_description = str(entry.get("description") or "").strip()
         if education_description:
             education_lines.append(education_description)
@@ -323,8 +375,8 @@ def build_resume_content(
         if label:
             certifications.append(_join((label, suffix), " | "))
     if certifications:
-        sections.append(("Certifications", certifications[:5]))
-        omitted.extend(f"Certification: {x}" for x in certifications[5:])
+        sections.append(("Certifications", ["; ".join(certifications[:8])]))
+        omitted.extend(f"Certification: {x}" for x in certifications[8:])
 
     languages = [str(x).strip() for x in (profile.get("languages") or []) if str(x).strip()]
     if languages:
@@ -370,7 +422,7 @@ def render_latex(
     paper_option = PAPERS[paper_key]["latex"]
     top = "0.45in" if compact else "0.55in"
     bottom = "0.45in" if compact else "0.55in"
-    gap = "2pt" if compact else "4pt"
+    gap = "2pt" if compact else "4pt"  # space above each entry title
     chunks = [
         r"\documentclass[10pt," + paper_option + r"]{article}",
         r"\usepackage[" + paper_option + r",left=0.58in,right=0.58in,top=" + top + r",bottom=" + bottom + r"]{geometry}",
@@ -382,10 +434,10 @@ def render_latex(
         r"\usepackage{microtype}",
         r"\usepackage{titlesec}",
         r"\setlength{\parindent}{0pt}",
-        r"\setlength{\parskip}{" + gap + r"}",
+        r"\setlength{\parskip}{0pt}",
         r"\titleformat{\section}{\large\bfseries}{}{0em}{}[\titlerule]",
         r"\titlespacing*{\section}{0pt}{5pt}{2pt}" if compact else r"\titlespacing*{\section}{0pt}{7pt}{3pt}",
-        r"\setlist[itemize]{leftmargin=1.1em,nosep,topsep=1pt,partopsep=0pt}",
+        r"\setlist[itemize]{leftmargin=1.1em,nosep,topsep=1pt,partopsep=0pt,parsep=0pt}",
         r"\pagestyle{empty}",
     ]
     if metadata:
@@ -414,20 +466,24 @@ def render_latex(
                 chunks.append(r"{\small " + "  |  ".join(parts) + r"}\\")
             continue
         chunks.append(r"\section*{" + latex_escape(title) + r"}")
-        if title in {"Skills", "Languages", "Summary"}:
-            chunks.append(latex_escape("\n".join(lines)))
+        if title in {"Skills", "Languages", "Summary", "Certifications"}:
+            chunks.append("\\\\\n".join(latex_escape(line) for line in lines))
             continue
         open_list = False
-        for line in lines:
+        first_in_section = True
+        for position, line in enumerate(lines):
             if isinstance(line, (EntryTitle, EntryMeta)):
+                following = lines[position + 1] if position + 1 < len(lines) else None
                 if open_list:
                     chunks.append(r"\end{itemize}")
                     open_list = False
                 text = latex_escape(line)
                 if isinstance(line, EntryTitle):
-                    chunks.append(r"\textbf{" + text + r"}\\[-2pt]")
+                    end = r"\\[0pt]" if isinstance(following, EntryMeta) else r"\par\nobreak"
+                    chunks.append(r"\vspace{" + (r"0pt" if first_in_section else gap) + r"}\textbf{" + text + r"}" + end)
                 else:
-                    chunks.append(text + r"\\[1pt]")
+                    chunks.append(text + r"\par\nobreak")
+                first_in_section = False
                 continue
             if not open_list:
                 chunks.append(r"\begin{itemize}")
@@ -451,7 +507,7 @@ def estimate_height_pt(sections: list[tuple[str, list[str]]], font_size: str, co
             continue
         total += (25.0 if compact else 28.0)
         for line in lines:
-            width = chars - (0 if isinstance(line, (EntryTitle, EntryMeta)) or title in {"Skills", "Languages", "Summary"} else 3)
+            width = chars - (0 if isinstance(line, (EntryTitle, EntryMeta)) or title in {"Skills", "Languages", "Summary", "Certifications"} else 3)
             total += max(1, math.ceil(len(line) / width)) * line_pt + (0 if isinstance(line, EntryTitle) else gap * 0.5)
     return total
 
@@ -473,33 +529,6 @@ def _compile_once(engine: str, tex_path: Path, timeout: int) -> tuple[Path, str]
         detail = (result.stdout + "\n" + result.stderr)[-2500:]
         raise ResumeGenerationError("LaTeX compilation failed. " + detail)
     return pdf_path, result.stdout[-1000:]
-
-
-def _compact_sections(
-    sections: list[tuple[str, list[str]]],
-    omitted: list[str],
-    *,
-    max_skills: int = 22,
-    drop_summary: bool = False,
-) -> tuple[list[tuple[str, list[str]]], list[str]]:
-    compacted: list[tuple[str, list[str]]] = []
-    all_omitted = list(omitted)
-    for title, lines in sections:
-        values = list(lines)
-        if title == "Summary" and drop_summary:
-            all_omitted.extend(f"Summary: {line[:100]}" for line in values)
-            continue
-        if title == "Skills" and values:
-            # Skills are stored as one exact delimiter-separated field in the rendered section.
-            candidates = [part.strip() for part in values[0].split("  |  ") if part.strip()]
-            if len(candidates) > max_skills:
-                all_omitted.extend(f"Skill: {part}" for part in candidates[max_skills:])
-                values = ["  |  ".join(candidates[:max_skills])]
-        # Do not truncate multi-line experience/project records mid-entry.
-        # Selection limits are applied per complete profile entry in build_resume_content.
-        if values:
-            compacted.append((title, values))
-    return compacted, all_omitted
 
 
 def _extract_text(pdf_path: Path) -> tuple[str, str]:
@@ -543,16 +572,18 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
     engine = shutil.which(settings.resume_latex_engine)
     if not engine:
         raise ResumeGenerationError(f"LaTeX engine '{settings.resume_latex_engine}' is not installed. Install LuaLaTeX and retry.")
-    content = build_resume_content(profile, job)
-    # If backed JD keywords were pushed out by selection limits, re-rank them first.
-    pre_coverage = coverage(_section_text(content.sections), content.scorer.keywords, profile)
-    if pre_coverage.missing_backed:
-        boost = {k.canonical for k in content.scorer.keywords if k.label in set(pre_coverage.missing_backed)}
-        boosted = build_resume_content(profile, job, boost=boost)
-        retry = coverage(_section_text(boosted.sections), boosted.scorer.keywords, profile)
-        if len(retry.covered) > len(pre_coverage.covered):
-            content = boosted
-    sections, original_omitted, paper = content.sections, content.omitted, content.paper
+    base = build_resume_content(profile, job, **LAYOUTS[0][2])
+    paper = base.paper
+    # If backed JD keywords were pushed out by selection limits, boost them in every layout.
+    first = coverage(_section_text(base.sections), base.scorer.keywords, profile)
+    boost = {k.canonical for k in base.scorer.keywords if k.label in set(first.missing_backed)}
+    cache: dict[int, ResumeContent] = {}
+
+    def content_for(index: int) -> ResumeContent:
+        if index not in cache:
+            cache[index] = build_resume_content(profile, job, boost=boost, **LAYOUTS[index][2])
+        return cache[index]
+
     personal = profile.get("personal") or {}
     name = str(personal.get("full_name") or "").strip()
     email = str(personal.get("email") or "").strip()
@@ -571,8 +602,8 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
     start = 0
     for index, (size, compact, _) in enumerate(LAYOUTS):
         usable = (PAPERS[paper]["height_in"] - (0.9 if compact else 1.1)) * 72
-        estimate = estimate_height_pt(_compact_sections(sections, original_omitted, **LAYOUTS[index][2])[0], size, compact)
-        if estimate > usable * 1.25:
+        estimate = estimate_height_pt(content_for(index).sections, size, compact)
+        if estimate > usable * 1.6:
             start = index + 1
         elif estimate > usable * 0.95 and index < _layout_hint:
             start = index + 1
@@ -588,10 +619,12 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
         chosen_pdf: Path | None = None
         chosen_tex: Path | None = None
         selected_layout = None
-        chosen_sections = sections
+        chosen_sections = base.sections
+        content = base
         for index in range(start, len(LAYOUTS)):
-            size, compact, trim_options = LAYOUTS[index]
-            candidate_sections, candidate_omitted = _compact_sections(sections, original_omitted, **trim_options)
+            size, compact, _ = LAYOUTS[index]
+            candidate = content_for(index)
+            candidate_sections, candidate_omitted = candidate.sections, candidate.omitted
             tex = render_latex(candidate_sections, font_size=size, compact=compact, paper=paper, metadata=metadata)
             tex_path = build_dir / "resume.tex"
             tex_path.write_text(tex, encoding="utf-8")
@@ -601,7 +634,7 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
                 page_count, _, _, _, _ = _check_pdf(pdf_path, paper)
                 if page_count == 1:
                     chosen_pdf, chosen_tex, selected_layout = pdf_path, tex_path, (size, compact)
-                    chosen_omitted, chosen_sections = candidate_omitted, candidate_sections
+                    chosen_omitted, chosen_sections, content = candidate_omitted, candidate_sections, candidate
                     _layout_hint = index
                     break
                 last_issue = f"Layout {size} produced {page_count} pages."
@@ -647,7 +680,7 @@ def generate_one_page_resume(profile: dict[str, Any], job: dict[str, Any], outpu
         entries=content.entries,
         expects_bullets=any(
             not isinstance(line, (EntryTitle, EntryMeta)) for title, lines in chosen_sections
-            if title not in {"_header", "Skills", "Languages", "Summary"} for line in lines
+            if title not in {"_header", "Skills", "Languages", "Summary", "Certifications"} for line in lines
         ),
     )
     if not check["passed"]:

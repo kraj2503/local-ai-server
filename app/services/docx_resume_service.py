@@ -12,7 +12,7 @@ from docx import Document
 from docx.shared import Inches, Pt
 
 PAPER_INCHES = {"a4": (8.27, 11.69), "letter": (8.5, 11.0)}
-_PARAGRAPH_SECTIONS = {"Skills", "Languages", "Summary"}
+_PARAGRAPH_SECTIONS = {"Skills", "Languages", "Summary", "Certifications"}
 
 
 class EntryTitle(str):

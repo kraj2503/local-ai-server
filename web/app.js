@@ -901,6 +901,7 @@ function collectCareerProfile() {
     // Not editable in this form yet; carried through so a save never drops approved variants.
     summary_variants: careerProfileData?.summary_variants || [],
     headline_variants: careerProfileData?.headline_variants || [],
+    skill_groups: careerProfileData?.skill_groups || [],
     skills: splitProfileList($("careerSkills").value, true),
     languages: splitProfileList($("careerLanguages").value, true),
     education: readRepeatedProfileEntries("education"),

@@ -32,6 +32,7 @@ from app.db.models.resume_manager import (
 from app.schemas.career_profile import CareerProfileData
 from app.schemas.resume_manager import ResumeApplicationEmailRequest
 from app.services.resume_import_service import ResumeImportError, extract_resume_text
+from app.services.resume_profile_parser import merge_into_profile, parse_master_resume
 
 
 TERMINAL_RUN_STATES = {"completed", "partial", "failed", "cancelled"}
@@ -210,13 +211,22 @@ async def upload_resume_version(session: AsyncSession, filename: str, content: b
         profile_data["master_resume_text"] = extracted
         profile_data["master_resume_filename"] = safe_name
         profile_data["master_resume_uploaded_at"] = now.isoformat()
+        import_note = ""
+        try:
+            # Fill only structured sections that are still empty, using the resume's own wording.
+            candidate, notes = merge_into_profile(profile_data, parse_master_resume(extracted))
+            candidate = CareerProfileData.model_validate(candidate).model_dump(mode="json")
+            profile_data = candidate
+            import_note = ("; structured sections filled: " + ", ".join(notes))[:300] if notes else ""
+        except Exception:  # never block an upload on the convenience import
+            import_note = ""
         next_revision = int(profile.revision or 0) + 1
         snapshot = CareerProfileData.model_validate(profile_data).model_dump(mode="json")
         profile_revision = CareerProfileRevision(
             profile_id=1,
             revision=next_revision,
             snapshot=snapshot,
-            change_note=f"Imported master resume file version {next_version}: {safe_name[:180]}",
+            change_note=f"Imported master resume file version {next_version}: {safe_name[:120]}{import_note}"[:500],
         )
         old_versions = await session.execute(select(ResumeVersion).where(ResumeVersion.is_active.is_(True)).with_for_update())
         for old in old_versions.scalars().all():
