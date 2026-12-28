@@ -20,6 +20,16 @@ class JobMatchSummary(BaseModel):
     profile_revision: int | None = None
 
 
+class JobTailoredResumeSummary(BaseModel):
+    id: UUID
+    created_at: datetime
+    has_docx: bool = False
+    coverage_pct: float | None = None
+    covered: list[str] = Field(default_factory=list)
+    missing_backed: list[str] = Field(default_factory=list)
+    missing_unbacked: list[str] = Field(default_factory=list)
+
+
 class JobListingResponse(BaseModel):
     id: UUID
     title: str
@@ -46,6 +56,7 @@ class JobListingResponse(BaseModel):
     source_type: str = "career_site"
     required_skills: list[str] = Field(default_factory=list)
     match: JobMatchSummary = Field(default_factory=JobMatchSummary)
+    tailored_resume: JobTailoredResumeSummary | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -55,6 +66,14 @@ class JobListingListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class JobRunReportSummary(BaseModel):
+    status: str
+    attached_resume_count: int = 0
+    sent_at: datetime | None = None
+    ready_after: datetime | None = None
+    has_zip: bool = False
 
 
 class JobDiscoveryRunResponse(BaseModel):
@@ -76,6 +95,7 @@ class JobDiscoveryRunResponse(BaseModel):
     errors: list[str]
     started_at: datetime
     finished_at: datetime | None
+    report: JobRunReportSummary | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

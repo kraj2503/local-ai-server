@@ -134,18 +134,28 @@ async def cancel_resume_batch(
 @router.get("/resumes/{resume_id}/download")
 async def download_tailored_resume(
     resume_id: uuid.UUID,
-    format: str = Query(default="pdf", pattern="^(pdf|tex)$"),
+    format: str = Query(default="pdf", pattern="^(pdf|tex|docx)$"),
     session: AsyncSession = Depends(get_db_session),
 ):
     resume = await session.get(TailoredResume, resume_id)
     if resume is None:
         raise HTTPException(status_code=404, detail="Tailored resume not found.")
-    relative_path = resume.pdf_relative_path if format == "pdf" else resume.latex_relative_path
+    relative_path = {
+        "pdf": resume.pdf_relative_path,
+        "tex": resume.latex_relative_path,
+        "docx": resume.docx_relative_path,
+    }[format]
+    if not relative_path:
+        raise HTTPException(status_code=404, detail="This tailored resume has no DOCX version.")
     path = resolve_private_path(relative_path)
     if not path.is_file():
         raise HTTPException(status_code=410, detail="The private resume artifact is no longer available.")
-    media_type = "application/pdf" if format == "pdf" else "application/x-tex"
-    suffix = ".pdf" if format == "pdf" else ".tex"
+    media_type = {
+        "pdf": "application/pdf",
+        "tex": "application/x-tex",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    }[format]
+    suffix = f".{format}"
     return FileResponse(
         path,
         media_type=media_type,

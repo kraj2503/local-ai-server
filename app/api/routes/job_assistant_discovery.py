@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from fastapi import Response
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,9 @@ from app.core.config import get_settings
 from app.core.pwa_auth import require_pwa_session, verify_same_origin
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
+from app.db.models.job_discovery_report import JobDiscoveryReportDelivery
+from app.db.models.resume_manager import TailoredResume
+from app.job_assistant.resume_bundle import build_resume_bundle, zip_timestamp_label
 from app.db.models.job_research import CompanySource, RecruiterContact
 from app.db.models.scheduled_job import ScheduledJob
 from app.db.session import get_db_session
@@ -24,6 +28,8 @@ from app.schemas.job_assistant import (
     JobDiscoveryStatusResponse,
     JobListingListResponse,
     JobListingResponse,
+    JobRunReportSummary,
+    JobTailoredResumeSummary,
     JobMatchSummary,
     CompanySourceResponse,
     RecruiterContactResponse,
@@ -78,6 +84,34 @@ def _serialize_job(
         required_skills=job.required_skills or [],
         match=match_summary,
     )
+
+
+async def _latest_tailored_resumes(
+    session: AsyncSession, job_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, JobTailoredResumeSummary]:
+    """Newest tailored resume per job, for the cards in the job list."""
+    if not job_ids:
+        return {}
+    rows = await session.execute(
+        select(TailoredResume)
+        .where(TailoredResume.job_id.in_(job_ids))
+        .order_by(TailoredResume.created_at.desc())
+    )
+    latest: dict[uuid.UUID, JobTailoredResumeSummary] = {}
+    for resume in rows.scalars():
+        if resume.job_id in latest:
+            continue
+        coverage = resume.keyword_coverage or {}
+        latest[resume.job_id] = JobTailoredResumeSummary(
+            id=resume.id,
+            created_at=resume.created_at,
+            has_docx=bool(resume.docx_relative_path),
+            coverage_pct=coverage.get("pct"),
+            covered=list(coverage.get("covered") or []),
+            missing_backed=list(coverage.get("missing_backed") or []),
+            missing_unbacked=list(coverage.get("missing_unbacked") or []),
+        )
+    return latest
 
 
 @router.post("/discovery/run", response_model=JobDiscoveryRunResponse)
@@ -193,8 +227,12 @@ async def list_job_openings(
         .limit(limit).offset(offset)
     )
     rows = rows_result.all()
+    tailored = await _latest_tailored_resumes(session, [job.id for job, _, _ in rows])
+    items = [_serialize_job(job, match, discovery_status) for job, match, discovery_status in rows]
+    for item in items:
+        item.tailored_resume = tailored.get(item.id)
     return JobListingListResponse(
-        items=[_serialize_job(job, match, discovery_status) for job, match, discovery_status in rows],
+        items=items,
         total=total,
         limit=limit,
         offset=offset,
@@ -229,7 +267,9 @@ async def get_job_opening(
     row = result.one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Job opening not found.")
-    return _serialize_job(row[0], row[1], row[2])
+    detail = _serialize_job(row[0], row[1], row[2])
+    detail.tailored_resume = (await _latest_tailored_resumes(session, [job_id])).get(job_id)
+    return detail
 
 
 @router.get(
@@ -275,7 +315,57 @@ async def list_discovery_runs(
         .order_by(JobDiscoveryRun.started_at.desc())
         .limit(limit)
     )
-    return list(result.scalars().all())
+    runs = list(result.scalars().all())
+    deliveries = {}
+    if runs:
+        delivery_rows = await session.execute(
+            select(JobDiscoveryReportDelivery).where(
+                JobDiscoveryReportDelivery.run_id.in_([run.id for run in runs])
+            )
+        )
+        deliveries = {row.run_id: row for row in delivery_rows.scalars()}
+    responses = []
+    for run in runs:
+        response = JobDiscoveryRunResponse.model_validate(run)
+        delivery = deliveries.get(run.id)
+        if delivery is not None:
+            response.report = JobRunReportSummary(
+                status=delivery.status,
+                attached_resume_count=delivery.attached_resume_count or 0,
+                sent_at=delivery.sent_at,
+                ready_after=delivery.ready_after,
+                has_zip=bool(delivery.resume_batch_id and (delivery.attached_resume_count or 0) > 0),
+            )
+        responses.append(response)
+    return responses
+
+
+@router.get("/discovery/runs/{run_id}/resumes.zip")
+async def download_run_resumes_zip(
+    run_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+):
+    delivery = (await session.execute(
+        select(JobDiscoveryReportDelivery).where(JobDiscoveryReportDelivery.run_id == run_id)
+    )).scalar_one_or_none()
+    if delivery is None or delivery.resume_batch_id is None:
+        raise HTTPException(status_code=404, detail="This run has no tailored resumes.")
+    bundle = await build_resume_bundle(
+        session,
+        delivery.resume_batch_id,
+        max_bytes=int(get_settings().job_report_attachment_max_mb * 1024 * 1024),
+    )
+    if bundle.zip_bytes is None:
+        raise HTTPException(status_code=410, detail="The tailored resume files are no longer available.")
+    return Response(
+        content=bundle.zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="HomeAI_Resumes_{zip_timestamp_label()}.zip"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/discovery/status", response_model=JobDiscoveryStatusResponse)

@@ -1274,7 +1274,8 @@ function renderResumeManagerBatch(batch) {
   const done = Number(batch.ready_count || 0) + Number(batch.failed_count || 0) + cancelled;
   const percent = batch.total_count ? Math.min(100, Math.round(done / batch.total_count * 100)) : 0;
   bar.style.width = `${percent}%`;
-  status.textContent = `${batch.status.toUpperCase()} · ${done}/${batch.total_count} jobs processed · ${batch.ready_count} resumes ready · ${batch.failed_count} failed · Pinned profile revision ${batch.profile_revision}`;
+  const triggerLabel = batch.trigger === "discovery" ? "Auto · discovery report" : "Manual";
+  status.textContent = `${triggerLabel} · ${batch.status.toUpperCase()} · ${done}/${batch.total_count} jobs processed · ${batch.ready_count} resumes ready · ${batch.failed_count} failed · Pinned profile revision ${batch.profile_revision}`;
   startButton.disabled = resumeBatchIsActive(batch);
   cancelButton.classList.toggle("hidden", !resumeBatchIsActive(batch));
   cancelButton.dataset.resumeRunId = batch.id;
@@ -1375,8 +1376,20 @@ function renderResumeManagerBatch(batch) {
       tex.target = "_blank";
       tex.rel = "noopener noreferrer";
       tex.textContent = "View LaTeX source ↗";
-      downloads.append(pdf, tex);
+      downloads.append(pdf);
+      if (item.has_docx) {
+        const docx = document.createElement("a");
+        docx.href = `${API}/jobs/resume-manager/resumes/${item.tailored_resume_id}/download?format=docx`;
+        docx.target = "_blank";
+        docx.rel = "noopener noreferrer";
+        docx.textContent = "Download DOCX ↗";
+        downloads.append(docx);
+      }
+      downloads.append(tex);
       card.append(downloads);
+      if (item.keyword_coverage && item.keyword_coverage.pct != null) {
+        card.append(buildCoverageBlock(item.keyword_coverage));
+      }
       if (item.ats_validation) {
         const validation = document.createElement("small");
         validation.className = "muted tiny";
@@ -1602,6 +1615,80 @@ function safeExternalUrl(value) {
   }
 }
 
+function buildCoverageBlock(coverage) {
+  const wrap = document.createElement("div");
+  wrap.className = "coverage-block";
+  const pct = Number(coverage.pct);
+  if (Number.isFinite(pct)) {
+    const label = document.createElement("div");
+    label.className = "coverage-label";
+    const value = Math.max(0, Math.min(100, Math.round(pct)));
+    label.textContent = `Keyword coverage ${value}%`;
+    const track = document.createElement("div");
+    track.className = "coverage-track";
+    track.setAttribute("role", "img");
+    track.setAttribute("aria-label", `Keyword coverage ${value} percent`);
+    const fill = document.createElement("div");
+    fill.className = "coverage-fill";
+    fill.style.width = `${value}%`;
+    track.append(fill);
+    wrap.append(label, track);
+  }
+  const groups = [
+    ["covered", "Covered", "chip-ok"],
+    ["missing_backed", "In your profile, not in this resume", "chip-warn"],
+    ["missing_unbacked", "Not in your profile", "chip-gap"],
+  ];
+  for (const [key, title, cls] of groups) {
+    const values = (coverage[key] || []).slice(0, 12);
+    if (!values.length) continue;
+    const row = document.createElement("div");
+    row.className = "chip-row";
+    const heading = document.createElement("span");
+    heading.className = "chip-row-title";
+    heading.textContent = title;
+    row.append(heading);
+    for (const value of values) {
+      const chip = document.createElement("span");
+      chip.className = `chip ${cls}`;
+      chip.textContent = value;
+      row.append(chip);
+    }
+    wrap.append(row);
+  }
+  return wrap;
+}
+
+function buildTailoredResumeRow(tailored) {
+  const details = document.createElement("div");
+  details.className = "job-resume-block";
+  const row = document.createElement("div");
+  row.className = "job-resume-row";
+  const badge = document.createElement("span");
+  badge.className = "resume-badge";
+  badge.textContent = "Tailored resume ready";
+  row.append(badge);
+  const links = [["pdf", "PDF"], ["docx", "DOCX"]];
+  for (const [format, label] of links) {
+    if (format === "docx" && !tailored.has_docx) continue;
+    const link = document.createElement("a");
+    link.className = "secondary-button compact-button";
+    link.href = `${API}/jobs/resume-manager/resumes/${tailored.id}/download?format=${format}`;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = `Download ${label}`;
+    row.append(link);
+  }
+  details.append(row);
+  details.append(buildCoverageBlock({
+    pct: tailored.coverage_pct,
+    covered: tailored.covered,
+    missing_backed: tailored.missing_backed,
+    missing_unbacked: tailored.missing_unbacked,
+  }));
+  return details;
+}
+
 function renderJobOpenings(items) {
   const container = $("jobOpeningsList");
   container.replaceChildren();
@@ -1660,6 +1747,7 @@ function renderJobOpenings(items) {
         meta.append(chip);
       });
     if (meta.childElementCount) card.append(meta);
+    if (job.tailored_resume) card.append(buildTailoredResumeRow(job.tailored_resume));
 
     const actions = document.createElement("div");
     actions.className = "job-opening-actions-row";
@@ -1846,6 +1934,35 @@ async function loadJobDiscoveryStatus() {
   }
 }
 
+const REPORT_STATUS_LABELS = {
+  awaiting_resumes: "Waiting for tailored resumes",
+  sending: "Sending report",
+  sent: "Report emailed",
+  unknown: "Delivery uncertain",
+};
+
+function buildRunReportRow(run) {
+  const wrap = document.createElement("div");
+  wrap.className = "run-report-row";
+  const status = document.createElement("span");
+  status.className = `report-status report-${run.report.status}`;
+  status.textContent = REPORT_STATUS_LABELS[run.report.status] || run.report.status;
+  wrap.append(status);
+  const count = document.createElement("span");
+  count.className = "muted small";
+  const n = run.report.attached_resume_count || 0;
+  count.textContent = n ? `${n} tailored resume${n === 1 ? "" : "s"}` : "workbook only";
+  wrap.append(count);
+  if (run.report.has_zip) {
+    const link = document.createElement("a");
+    link.className = "secondary-button compact-button";
+    link.href = `${API}/jobs/discovery/runs/${run.id}/resumes.zip`;
+    link.textContent = "Download ZIP";
+    wrap.append(link);
+  }
+  return wrap;
+}
+
 async function loadJobDiscoveryRuns() {
   try {
     const runs = await api("/jobs/discovery/runs?limit=10");
@@ -1871,6 +1988,7 @@ async function loadJobDiscoveryRuns() {
       counts.className = "muted small";
       counts.textContent = `${run.candidate_count ?? 0} candidates · ${run.fetched_count} fetched · ${run.inserted_count} new · ${run.updated_count} updated · ${run.rediscovered_count ?? 0} rediscovered · ${run.duplicate_count} duplicates · ${run.rejected_count} filtered · ${run.fetch_failed_count ?? 0} fetch failures · ${run.llm_processed_count ?? 0} Ollama extractions · ${run.hr_researched_count ?? 0} companies researched`;
       row.append(summary, counts);
+      if (run.report) row.append(buildRunReportRow(run));
       if (run.errors?.length) {
         const errors = document.createElement("details");
         const label = document.createElement("summary");
