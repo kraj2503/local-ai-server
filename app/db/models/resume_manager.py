@@ -55,6 +55,11 @@ class ResumeBatchRun(Base):
     )
     current_stage: Mapped[str | None] = mapped_column(String(60), nullable=True)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    trigger: Mapped[str] = mapped_column(String(20), nullable=False, default="manual", server_default="manual")
+    discovery_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("job_discovery_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    options: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     worker_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -120,6 +125,7 @@ class TailoredResume(Base):
     __table_args__ = (
         UniqueConstraint("item_id", name="uq_tailored_resumes_item_id"),
         Index("ix_tailored_resumes_job_created", "job_id", "created_at"),
+        Index("ix_tailored_resumes_reuse", "job_id", "profile_revision", "resume_version_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -138,6 +144,8 @@ class TailoredResume(Base):
     pdf_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     page_count: Mapped[int] = mapped_column(Integer, nullable=False)
     ats_validation: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    docx_relative_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    keyword_coverage: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 

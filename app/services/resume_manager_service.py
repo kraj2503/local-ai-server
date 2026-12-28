@@ -260,13 +260,39 @@ async def activate_resume_version(session: AsyncSession, version_id: uuid.UUID) 
     return await _activate_existing_version(session, version, profile_record=profile)
 
 
-async def create_resume_batch(session: AsyncSession) -> ResumeBatchRun:
+class ResumeBatchUnavailable(Exception):
+    """A resume batch cannot be created; ``reason`` is a stable machine-readable code."""
+
+    # Reasons: no_latex | no_profile | no_resume_version | no_jobs | busy
+    def __init__(self, reason: str, detail: str, *, http_status: int = 409):
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+        self.http_status = http_status
+
+
+async def enqueue_resume_batch(
+    session: AsyncSession,
+    *,
+    job_ids: list[uuid.UUID] | None = None,
+    trigger: str = "manual",
+    discovery_run_id: uuid.UUID | None = None,
+    options: dict[str, Any] | None = None,
+    reject_if_busy: bool = False,
+) -> ResumeBatchRun:
+    """Queue a durable tailoring batch. Domain errors are ``ResumeBatchUnavailable``.
+
+    ``job_ids=None`` means every active job (manual behaviour). An explicit list keeps
+    the caller's order (e.g. score descending). Auto batches may queue behind a busy
+    worker; only the manual path passes ``reject_if_busy``.
+    """
     settings = get_settings()
     engine = shutil.which(settings.resume_latex_engine)
     if not engine:
-        raise HTTPException(
-            status_code=503,
-            detail=f"LaTeX engine '{settings.resume_latex_engine}' is not installed. Install LuaLaTeX (texlive-luatex) and retry.",
+        raise ResumeBatchUnavailable(
+            "no_latex",
+            f"LaTeX engine '{settings.resume_latex_engine}' is not installed. Install LuaLaTeX (texlive-luatex) and retry.",
+            http_status=503,
         )
     # Serialize batch creation against profile/version activation and a concurrent click.
     profile_result = await session.execute(
@@ -274,44 +300,67 @@ async def create_resume_batch(session: AsyncSession) -> ResumeBatchRun:
     )
     profile = profile_result.scalar_one_or_none()
     if profile is None or int(profile.revision or 0) < 1:
-        raise HTTPException(status_code=409, detail="Save and verify your career profile before running Resume Manager.")
+        raise ResumeBatchUnavailable("no_profile", "Save and verify your career profile before running Resume Manager.")
     active_result = await session.execute(select(ResumeVersion).where(ResumeVersion.is_active.is_(True)))
     active_version = active_result.scalar_one_or_none()
     if active_version is None:
-        raise HTTPException(status_code=409, detail="Upload a master resume to create the first immutable resume version.")
-    verify_source_version(active_version)
-    latest = await session.execute(
-        select(ResumeBatchRun).where(ResumeBatchRun.status.in_(["queued", "processing"])).order_by(ResumeBatchRun.created_at.desc()).limit(1)
-    )
-    if latest.scalar_one_or_none() is not None:
-        raise HTTPException(status_code=409, detail="A Resume Manager batch is already queued or processing.")
+        raise ResumeBatchUnavailable("no_resume_version", "Upload a master resume to create the first immutable resume version.")
+    try:
+        verify_source_version(active_version)
+    except HTTPException as exc:
+        raise ResumeBatchUnavailable("no_resume_version", str(exc.detail), http_status=exc.status_code) from exc
+    if reject_if_busy:
+        latest = await session.execute(
+            select(ResumeBatchRun).where(ResumeBatchRun.status.in_(["queued", "processing"])).order_by(ResumeBatchRun.created_at.desc()).limit(1)
+        )
+        if latest.scalar_one_or_none() is not None:
+            raise ResumeBatchUnavailable("busy", "A Resume Manager batch is already queued or processing.")
 
-    score = select(JobMatch.score).where(
-        JobMatch.job_id == JobListing.id,
-        JobMatch.profile_revision == profile.revision,
-    ).scalar_subquery()
-    jobs_result = await session.execute(
-        select(JobListing).where(JobListing.is_active.is_(True)).order_by(score.desc().nullslast(), JobListing.discovered_at.desc(), JobListing.id.asc())
-    )
-    jobs = jobs_result.scalars().all()
-    if not jobs:
-        raise HTTPException(status_code=409, detail="There are no active job openings to process.")
+    if job_ids is None:
+        score = select(JobMatch.score).where(
+            JobMatch.job_id == JobListing.id,
+            JobMatch.profile_revision == profile.revision,
+        ).scalar_subquery()
+        jobs_result = await session.execute(
+            select(JobListing.id).where(JobListing.is_active.is_(True)).order_by(score.desc().nullslast(), JobListing.discovered_at.desc(), JobListing.id.asc())
+        )
+        ordered_ids = list(jobs_result.scalars().all())
+    else:
+        ordered_ids = list(dict.fromkeys(job_ids))
+    if not ordered_ids:
+        raise ResumeBatchUnavailable("no_jobs", "There are no active job openings to process.")
 
     run = ResumeBatchRun(
         resume_version_id=active_version.id,
         profile_revision=profile.revision,
         status="queued",
-        total_count=len(jobs),
+        total_count=len(ordered_ids),
+        trigger=trigger,
+        discovery_run_id=discovery_run_id,
+        options=dict(options or {}),
     )
     session.add(run)
     await session.flush()
+    # Items are processed oldest-first; space created_at so the caller's order is kept.
+    base = datetime.now(timezone.utc)
     session.add_all(
-        ResumeBatchItem(run_id=run.id, job_id=job.id, status="queued", stage="queued", progress_message="Waiting in queue")
-        for job in jobs
+        ResumeBatchItem(
+            run_id=run.id, job_id=job_id, status="queued", stage="queued",
+            progress_message="Waiting in queue", created_at=base + timedelta(milliseconds=index),
+        )
+        for index, job_id in enumerate(ordered_ids)
     )
     await session.commit()
     await session.refresh(run)
     return run
+
+
+async def create_resume_batch(session: AsyncSession) -> ResumeBatchRun:
+    """Manual endpoint wrapper: all active jobs, 409 while another batch is busy."""
+    try:
+        return await enqueue_resume_batch(session, trigger="manual", reject_if_busy=True)
+    except ResumeBatchUnavailable as exc:
+        raise HTTPException(status_code=exc.http_status, detail=exc.detail) from exc
 
 
 async def _run_payload(session: AsyncSession, run: ResumeBatchRun | None) -> dict[str, Any] | None:

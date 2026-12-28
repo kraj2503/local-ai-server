@@ -29,6 +29,15 @@ class Settings(BaseSettings):
     gmail_smtp_username: str | None = None
     gmail_smtp_app_password: SecretStr | None = None
     gmail_smtp_from_name: str = "Home AI Job Assistant"
+    # Tailored resumes (ZIP) attached to the discovery report.
+    job_report_attach_resumes: bool = True
+    job_report_resume_min_score: int = Field(default=50, ge=0, le=100)
+    job_report_resume_max_per_run: int = Field(default=15, ge=1, le=50)
+    job_report_resume_wait_minutes: int = Field(default=45, ge=1, le=720)
+    job_report_attachment_max_mb: int = Field(default=18, ge=1, le=24)
+    resume_auto_company_research: bool = False
+    resume_date_format: str = Field(default="mm/yyyy", pattern="^(mm/yyyy|mon_yyyy)$")
+    resume_paper_size: str = Field(default="auto", pattern="^(auto|a4|letter)$")
 
     # Story Studio voice generation; assets and outputs stay outside the repository.
     story_studio_piper_executable: Path = Path(

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,8 +18,9 @@ from app.db.models.career_profile import CareerProfileRevision
 from app.db.models.job_listing import JobListing, JobMatch
 from app.db.models.resume_manager import ResumeApplicationEmail, ResumeBatchItem, ResumeBatchRun, ResumeVersion, TailoredResume
 from app.job_assistant.matching import calculate_job_match
-from app.services.latex_resume_service import ResumeGenerationError, generate_one_page_resume
+from app.services.latex_resume_service import GENERATOR_VERSION, ResumeGenerationError, generate_one_page_resume
 from app.services.resume_company_research import research_company_role
+from app.services.resume_manager_service import resolve_private_path
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +89,47 @@ class ResumeManagerWorker:
 
     async def run_forever(self) -> None:
         self._running = True
-        recovery_complete = False
         logger.info("Resume Manager worker %s started", self.worker_id)
+        sweeper = asyncio.create_task(self._sweep_loop())
+        try:
+            await self._run_loop()
+        finally:
+            sweeper.cancel()
+            try:
+                await sweeper
+            except asyncio.CancelledError:
+                pass
+        logger.info("Resume Manager worker stopped")
+
+    async def _sweep_loop(self) -> None:
+        """Independent of batch processing so a held report is never stranded."""
+        from app.job_assistant.report_pipeline import sweep_due_reports
+
+        while self._running:
+            try:
+                await asyncio.sleep(60)
+                await sweep_due_reports(self.session_factory)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Discovery report sweep failed; retrying in 60s")
+
+    async def _notify_report(self, run_id: uuid.UUID) -> None:
+        """A finished auto batch releases its held discovery report. Never raises."""
+        try:
+            async with self.session_factory() as session:
+                run = await session.get(ResumeBatchRun, run_id)
+                discovery_run_id = run.discovery_run_id if run is not None else None
+            if discovery_run_id is None:
+                return
+            from app.job_assistant.report_pipeline import deliver_pending_report
+
+            await deliver_pending_report(self.session_factory, discovery_run_id)
+        except Exception:
+            logger.exception("Could not deliver discovery report for resume batch %s", run_id)
+
+    async def _run_loop(self) -> None:
+        recovery_complete = False
         while self._running:
             try:
                 # Recovery is retried until the database is reachable. A transient
@@ -106,7 +148,6 @@ class ResumeManagerWorker:
             except Exception:
                 logger.exception("Resume Manager worker iteration failed; retrying")
                 await asyncio.sleep(self.poll_interval)
-        logger.info("Resume Manager worker stopped")
 
     async def _claim_run(self) -> uuid.UUID | None:
         async with self.session_factory() as session:
@@ -203,6 +244,7 @@ class ResumeManagerWorker:
                     run.worker_token = None
                     run.lease_until = None
                     await session.commit()
+                    await self._notify_report(run_id)
                     return
                 item_result = await session.execute(
                     select(ResumeBatchItem)
@@ -231,6 +273,7 @@ class ResumeManagerWorker:
                     run.worker_token = None
                     run.lease_until = None
                     await session.commit()
+                    await self._notify_report(run_id)
                     return
                 item_id = item.id
                 job_id = item.job_id
@@ -265,6 +308,7 @@ class ResumeManagerWorker:
                 profile = dict(revision.snapshot or {})
                 profile_revision_number = int(revision.revision)
                 resume_version_id = version.id
+                skip_research = bool((run.options or {}).get("skip_research"))
                 job_data = {
                     "title": job.title,
                     "company": job.company,
@@ -307,11 +351,15 @@ class ResumeManagerWorker:
                 item.match_category = score["category"]
                 await session.commit()
 
-            if not await self._set_item_stage(run_id, item_id, "company_research", "Researching this company and role; checking public CV/resume references"):
-                await self._mark_cancelled(run_id, item_id)
-                return
+            if skip_research:
+                research = {"skipped": True, "reason": "Company research is disabled for automatic discovery batches."}
+            else:
+                if not await self._set_item_stage(run_id, item_id, "company_research", "Researching this company and role; checking public CV/resume references"):
+                    await self._mark_cancelled(run_id, item_id)
+                    return
+                async with self.session_factory() as session:
+                    research = await research_company_role(session, company=job_data["company"], job_title=job_data["title"])
             async with self.session_factory() as session:
-                research = await research_company_role(session, company=job_data["company"], job_title=job_data["title"])
                 item = await session.get(ResumeBatchItem, item_id)
                 item.research_data = research
                 contacts = research.get("suggested_contacts") or []
@@ -332,15 +380,34 @@ class ResumeManagerWorker:
             if not await self._set_item_stage(run_id, item_id, "latex_generation", "Selecting evidence-backed content and generating a one-page A4 LaTeX resume"):
                 await self._mark_cancelled(run_id, item_id)
                 return
-            # Each item gets a unique, private directory; source and PDF are not static assets.
-            root = Path(get_settings().resume_storage_dir).expanduser()
-            if not root.is_absolute():
-                root = Path.cwd() / root
-            root = root.resolve()
-            output_dir = root / "generated" / run_id.hex / item_id.hex
-            artifact = await asyncio.to_thread(generate_one_page_resume, profile, job_data, output_dir)
-            latex_relative = artifact.latex_path.relative_to(root).as_posix()
-            pdf_relative = artifact.pdf_path.relative_to(root).as_posix()
+            job_fingerprint = hashlib.sha256(
+                "\x1f".join([
+                    str(job_data["title"]), str(job_data["company"]), str(job_data["description"]),
+                    "\x1e".join(str(x) for x in job_data["required_skills"]),
+                ]).encode("utf-8")
+            ).hexdigest()
+            started = time.monotonic()
+            reused = await self._find_reusable(job_id, profile_revision_number, resume_version_id, job_fingerprint)
+            if reused is not None:
+                latex_relative, pdf_relative, pdf_sha, page_count, validation, docx_relative, coverage = reused
+                logger.info("Resume Manager reused existing resume for job %s", job_id)
+            else:
+                # Each item gets a unique, private directory; source and PDF are not static assets.
+                root = Path(get_settings().resume_storage_dir).expanduser()
+                if not root.is_absolute():
+                    root = Path.cwd() / root
+                root = root.resolve()
+                output_dir = root / "generated" / run_id.hex / item_id.hex
+                artifact = await asyncio.to_thread(generate_one_page_resume, profile, job_data, output_dir)
+                latex_relative = artifact.latex_path.relative_to(root).as_posix()
+                pdf_relative = artifact.pdf_path.relative_to(root).as_posix()
+                pdf_sha, page_count = artifact.pdf_sha256, artifact.page_count
+                validation = dict(artifact.ats_validation)
+                validation["generator_version"] = GENERATOR_VERSION
+                validation["job_fingerprint"] = job_fingerprint
+                docx_relative = None
+                coverage = {}
+                logger.info("Resume Manager generated resume for job %s in %.1fs", job_id, time.monotonic() - started)
 
             async with self.session_factory() as session:
                 item = await session.get(ResumeBatchItem, item_id)
@@ -354,17 +421,21 @@ class ResumeManagerWorker:
                         profile_revision=profile_revision_number,
                         latex_relative_path=latex_relative,
                         pdf_relative_path=pdf_relative,
-                        pdf_sha256=artifact.pdf_sha256,
-                        page_count=artifact.page_count,
-                        ats_validation=artifact.ats_validation,
+                        pdf_sha256=pdf_sha,
+                        page_count=page_count,
+                        ats_validation=validation,
+                        docx_relative_path=docx_relative,
+                        keyword_coverage=coverage,
                     )
                     session.add(tailored)
                 else:
                     tailored.latex_relative_path = latex_relative
                     tailored.pdf_relative_path = pdf_relative
-                    tailored.pdf_sha256 = artifact.pdf_sha256
-                    tailored.page_count = artifact.page_count
-                    tailored.ats_validation = artifact.ats_validation
+                    tailored.pdf_sha256 = pdf_sha
+                    tailored.page_count = page_count
+                    tailored.ats_validation = validation
+                    tailored.docx_relative_path = docx_relative
+                    tailored.keyword_coverage = coverage
                 item.status = "ready"
                 item.stage = "ready"
                 item.progress_message = "One-page PDF generated and text-layer/page-count checks passed; review the email draft before sending"
@@ -380,6 +451,44 @@ class ResumeManagerWorker:
         except Exception as exc:
             logger.exception("Resume Manager item %s failed", item_id)
             await self._mark_failed(run_id, item_id, f"{type(exc).__name__}: {str(exc)[:3000]}")
+
+    async def _find_reusable(
+        self, job_id: uuid.UUID, profile_revision: int, resume_version_id: uuid.UUID, job_fingerprint: str,
+    ) -> tuple | None:
+        """An identical earlier artefact (same job text, profile, source and generator) skips a compile."""
+        async with self.session_factory() as session:
+            rows = await session.execute(
+                select(TailoredResume)
+                .where(
+                    TailoredResume.job_id == job_id,
+                    TailoredResume.profile_revision == profile_revision,
+                    TailoredResume.resume_version_id == resume_version_id,
+                )
+                .order_by(TailoredResume.created_at.desc())
+                .limit(5)
+            )
+            for row in rows.scalars().all():
+                validation = row.ats_validation or {}
+                if validation.get("generator_version") != GENERATOR_VERSION:
+                    continue
+                if validation.get("job_fingerprint") != job_fingerprint:
+                    continue
+                try:
+                    pdf = resolve_private_path(row.pdf_relative_path)
+                    tex = resolve_private_path(row.latex_relative_path)
+                    if not pdf.is_file() or not tex.is_file():
+                        continue
+                    if hashlib.sha256(pdf.read_bytes()).hexdigest() != row.pdf_sha256:
+                        continue
+                    if row.docx_relative_path and not resolve_private_path(row.docx_relative_path).is_file():
+                        continue
+                except (OSError, ValueError):
+                    continue
+                return (
+                    row.latex_relative_path, row.pdf_relative_path, row.pdf_sha256, row.page_count,
+                    dict(validation), row.docx_relative_path, dict(row.keyword_coverage or {}),
+                )
+        return None
 
     async def _mark_failed(self, run_id: uuid.UUID, item_id: uuid.UUID, error: str) -> None:
         async with self.session_factory() as session:

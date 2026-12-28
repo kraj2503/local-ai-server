@@ -15,6 +15,10 @@ from pypdf import PdfReader
 from app.core.config import get_settings
 
 
+# Bump whenever generated output changes so cached artefacts are not reused.
+GENERATOR_VERSION = 1
+
+
 class ResumeGenerationError(RuntimeError):
     """The verified profile could not be rendered into a validated one-page PDF."""
 
