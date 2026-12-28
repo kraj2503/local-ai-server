@@ -31,7 +31,6 @@ let jobOpeningsTotal = 0;
 let jobOpeningsRequestSequence = 0;
 let resumeBatchPollTimer = null;
 let resumeBatchPollInFlight = false;
-let resumeDraftEdits = {};
 let smartHomeDevice = null;
 let smartHomeStatusInFlight = false;
 let smartHomeStatusAbortController = null;
@@ -1230,16 +1229,6 @@ async function handleResumeVersionAction(event) {
   }
 }
 
-function rememberResumeDraftEdit(event) {
-  const card = event.target.closest("[data-resume-item]");
-  if (!card) return;
-  const itemId = card.dataset.resumeItem;
-  if (!resumeDraftEdits[itemId]) resumeDraftEdits[itemId] = {};
-  if (event.target.matches(".resume-email-to")) resumeDraftEdits[itemId].recipient = event.target.value;
-  if (event.target.matches(".resume-email-subject")) resumeDraftEdits[itemId].subject = event.target.value;
-  if (event.target.matches(".resume-email-body")) resumeDraftEdits[itemId].body = event.target.value;
-}
-
 function appendResumeExternalLink(parent, urlValue, label) {
   const url = safeExternalUrl(urlValue);
   if (!url) return;
@@ -1418,74 +1407,6 @@ function renderResumeManagerBatch(batch) {
       card.append(error);
     }
 
-    if (item.status === "ready" && item.email_body) {
-      const draft = document.createElement("details");
-      draft.className = "resume-email-draft";
-      draft.open = item.email_status !== "sent";
-      const draftSummary = document.createElement("summary");
-      draftSummary.textContent = `Gmail SMTP application email · ${item.email_status || "draft ready"}`;
-      draft.append(draftSummary);
-      const edits = resumeDraftEdits[item.id] || {};
-      const recipientLabel = document.createElement("label");
-      recipientLabel.textContent = "Recipient (review required)";
-      const recipient = document.createElement("input");
-      recipient.className = "resume-email-to";
-      recipient.type = "email";
-      recipient.maxLength = 320;
-      recipient.placeholder = "Enter a verified recruiter/contact email";
-      recipient.value = edits.recipient ?? item.suggested_recipient ?? "";
-      recipientLabel.append(recipient);
-      const subjectLabel = document.createElement("label");
-      subjectLabel.textContent = "Subject";
-      const subject = document.createElement("input");
-      subject.className = "resume-email-subject";
-      subject.maxLength = 300;
-      subject.value = edits.subject ?? item.email_subject ?? "";
-      subjectLabel.append(subject);
-      const bodyLabel = document.createElement("label");
-      bodyLabel.textContent = "Email body (edit before sending)";
-      const body = document.createElement("textarea");
-      body.className = "resume-email-body";
-      body.rows = 7;
-      body.maxLength = 12000;
-      body.value = edits.body ?? item.email_body ?? "";
-      bodyLabel.append(body);
-      draft.append(recipientLabel, subjectLabel, bodyLabel);
-      if (item.suggested_recipient) {
-        const hint = document.createElement("small");
-        hint.className = "muted tiny";
-        hint.textContent = "Suggested from Home AI's existing public-contact research (confidence threshold ≥85%). Verify it before sending.";
-        draft.append(hint);
-      } else {
-        const hint = document.createElement("small");
-        hint.className = "muted tiny";
-        hint.textContent = "No high-confidence recruiter address was found. Enter a recipient yourself; Home AI never guesses addresses.";
-        draft.append(hint);
-      }
-      const sendRow = document.createElement("div");
-      sendRow.className = "resume-email-send-row";
-      const send = document.createElement("button");
-      send.type = "button";
-      send.className = "primary-button compact-button";
-      send.dataset.sendResumeEmail = item.id;
-      send.textContent = item.email_status === "sent" ? "Sent" : item.email_status === "unknown" ? "Outcome unknown — blocked" : "Review and send via Gmail SMTP";
-      send.disabled = ["sent", "sending", "unknown"].includes(item.email_status);
-      sendRow.append(send);
-      if (item.email_status === "unknown") {
-        const warning = document.createElement("small");
-        warning.className = "resume-manager-error";
-        warning.textContent = "SMTP outcome is uncertain. Check Gmail Sent before any manual retry; Home AI blocks duplicate sends.";
-        sendRow.append(warning);
-      }
-      if (item.email_status === "sent") {
-        const confirmation = document.createElement("small");
-        confirmation.className = "muted small";
-        confirmation.textContent = "Sent through the configured Gmail SMTP account. Job status was not changed automatically.";
-        sendRow.append(confirmation);
-      }
-      draft.append(sendRow);
-      card.append(draft);
-    }
     container.append(card);
   }
 }
@@ -1539,7 +1460,6 @@ async function startResumeManagerBatch() {
   $("resumeManagerRunStatus").textContent = "Creating a durable batch from all active job openings…";
   try {
     const result = await api("/jobs/resume-manager/runs", { method: "POST" });
-    resumeDraftEdits = {};
     const batch = await api(`/jobs/resume-manager/runs/${result.id}`);
     renderResumeManagerBatch(batch);
     watchResumeBatch(result.id);
@@ -1560,34 +1480,6 @@ async function cancelResumeManagerBatch() {
     if (!resumeBatchIsActive(result)) stopResumeBatchPolling();
   } catch (error) {
     toast(`Could not cancel batch: ${error.message}`);
-  }
-}
-
-async function handleResumeManagerItemAction(event) {
-  const button = event.target.closest("[data-send-resume-email]");
-  if (!button) return;
-  const card = button.closest("[data-resume-item]");
-  const itemId = button.dataset.sendResumeEmail;
-  const recipient = card.querySelector(".resume-email-to")?.value.trim() || "";
-  const subject = card.querySelector(".resume-email-subject")?.value.trim() || "";
-  const body = card.querySelector(".resume-email-body")?.value.trim() || "";
-  if (!recipient || !subject || !body) {
-    toast("Enter a recipient, subject and email body before sending.");
-    return;
-  }
-  if (!window.confirm(`Send this application email with the one-page PDF attached to ${recipient}?`)) return;
-  button.disabled = true;
-  button.textContent = "Sending…";
-  try {
-    await api(`/jobs/resume-manager/items/${itemId}/send-email`, {
-      method: "POST",
-      body: JSON.stringify({ recipient, subject, body }),
-    });
-    toast("Application email sent through Gmail SMTP.");
-    await loadLatestResumeBatch();
-  } catch (error) {
-    toast(`Email not confirmed as sent: ${error.message}`);
-    await loadLatestResumeBatch();
   }
 }
 
@@ -2116,8 +2008,6 @@ $("refreshJobRunsButton").addEventListener("click", () => loadJobDiscoveryRuns()
 $("runResumeManagerButton").addEventListener("click", startResumeManagerBatch);
 $("cancelResumeBatchButton").addEventListener("click", cancelResumeManagerBatch);
 $("resumeVersionHistory").addEventListener("click", handleResumeVersionAction);
-$("resumeManagerItems").addEventListener("input", rememberResumeDraftEdit);
-$("resumeManagerItems").addEventListener("click", handleResumeManagerItemAction);
 
 for (const id of ["jobOpeningsSearch", "jobOpeningsCategory", "jobOpeningsMinScore", "jobOpeningsDiscoveryStatus", "jobOpeningsFreshness", "jobOpeningsSort", "jobOpeningsSortOrder"]) {
   $(id).addEventListener(id === "jobOpeningsSearch" ? "input" : "change", () => {

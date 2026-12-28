@@ -165,10 +165,10 @@ def _run_item(monkeypatch, tmp_path, *, skip_research):
     return item, researched, generated, added
 
 
-def test_skip_research_option_skips_stage_but_keeps_email_draft(monkeypatch, tmp_path):
+def test_skip_research_option_skips_stage(monkeypatch, tmp_path):
     item, researched, generated, added = _run_item(monkeypatch, tmp_path, skip_research=True)
     assert researched == [] and len(generated) == 1
-    assert item.status == "ready" and "Backend Engineer" in item.email_body
+    assert item.status == "ready"
     assert item.research_data.get("skipped") is True
     assert added and added[0].ats_validation["generator_version"] == GENERATOR_VERSION
 

@@ -68,7 +68,7 @@ class ResumeBatchRun(Base):
 
 
 class ResumeBatchItem(Base):
-    """Per-opening progress, evidence, generated email draft and errors."""
+    """Per-opening progress, evidence and errors (email draft columns are legacy and unused)."""
 
     __tablename__ = "resume_batch_items"
     __table_args__ = (

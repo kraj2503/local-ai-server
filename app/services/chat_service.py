@@ -18,6 +18,8 @@ from app.agents.agent import HomeAIAgent
 from app.services.chat_action_service import ChatActionService
 from app.tools.registry import build_reminder_tools
 from app.smart_home.tools import build_smart_home_tools
+from app.job_assistant.chat_tools import build_job_tools
+from app.db.session import get_session_factory
 from app.tools.web_search import build_web_search_tool
 from app.tools.web_fetch import build_web_fetch_tool
 import logging
@@ -488,6 +490,17 @@ class ChatService:
             )
         )
 
+        job_tool_intent = bool(
+            re.search(
+                r"\b(?:jobs?|openings?|vacanc(?:y|ies)|job discovery|resumes?|cv)\b"
+                r".*\b(?:show|list|find|search|run|start|status|tailor|generate|download|top|best|new|latest|any)\b"
+                r"|\b(?:show|list|find|search|run|start|status|tailor|generate|download|top|best|new|latest|any)\b"
+                r".*\b(?:jobs?|openings?|vacanc(?:y|ies)|resumes?|cv)\b",
+                request.message,
+                re.IGNORECASE,
+            )
+        )
+
         reminder_tools_needed = (
             pending_action is not None
             or forced_schedule is not None
@@ -516,6 +529,9 @@ class ChatService:
                     settings=self.settings,
                 )
             )
+
+        if job_tool_intent:
+            tools.extend(build_job_tools(self.session, get_session_factory()))
 
         tools.append(build_web_search_tool(self.settings.searxng_base_url))
         tools.append(build_web_fetch_tool())

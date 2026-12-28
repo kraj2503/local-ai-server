@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.db.models.career_profile import CareerProfileRevision
 from app.db.models.job_listing import JobListing, JobMatch
-from app.db.models.resume_manager import ResumeApplicationEmail, ResumeBatchItem, ResumeBatchRun, ResumeVersion, TailoredResume
+from app.db.models.resume_manager import ResumeBatchItem, ResumeBatchRun, ResumeVersion, TailoredResume
 from app.job_assistant.matching import calculate_job_match
 from app.services.latex_resume_service import GENERATOR_VERSION, ResumeGenerationError, generate_one_page_resume
 from app.services.resume_company_research import research_company_role
@@ -66,26 +66,8 @@ class ResumeManagerWorker:
                     .where(ResumeBatchRun.id.in_(stale_ids))
                     .values(status="queued", current_job_id=None, current_stage="queued", worker_token=None, lease_until=None)
                 )
-            # A process can exit after committing 'sending' but before it records
-            # the SMTP result. After a conservative grace window, mark this as
-            # uncertain rather than leave a permanently stuck button or retry it.
-            uncertain_cutoff = now - timedelta(minutes=10)
-            uncertain = await session.execute(
-                update(ResumeApplicationEmail)
-                .where(
-                    ResumeApplicationEmail.status == "sending",
-                    ResumeApplicationEmail.created_at < uncertain_cutoff,
-                )
-                .values(
-                    status="unknown",
-                    error="Server restarted while SMTP delivery was in progress. Check Gmail Sent before any retry.",
-                )
-            )
             await session.commit()
-            logger.info(
-                "Resume Manager restart recovery inspected %s stale run(s) and marked %s uncertain SMTP send(s)",
-                len(stale_ids), uncertain.rowcount or 0,
-            )
+            logger.info("Resume Manager restart recovery inspected %s stale run(s)", len(stale_ids))
 
     async def run_forever(self) -> None:
         self._running = True
@@ -362,19 +344,6 @@ class ResumeManagerWorker:
             async with self.session_factory() as session:
                 item = await session.get(ResumeBatchItem, item_id)
                 item.research_data = research
-                contacts = research.get("suggested_contacts") or []
-                item.suggested_recipient = contacts[0].get("email") if contacts else None
-                item.email_subject = f"Application for {job_data['title']} — {job_data['company']}"[:300] if job_data["company"] else f"Application for {job_data['title']}"[:300]
-                summary = str((profile.get("professional_summary") or "")).strip()
-                headline = str(profile.get("professional_headline") or "").strip()
-                full_name = str((profile.get("personal") or {}).get("full_name") or "").strip()
-                body = ["Hello,", "", f"I am writing to apply for the {job_data['title']} role at {job_data['company']}." if job_data["company"] else f"I am writing to apply for the {job_data['title']} role."]
-                if headline:
-                    body.extend(["", f"My professional background is described as: {headline}."])
-                if summary:
-                    body.extend(["", summary])
-                body.extend(["", "I have attached my resume for your consideration. Thank you for your time.", "", "Regards,", full_name])
-                item.email_body = "\n".join(body)[:12000]
                 await session.commit()
 
             if not await self._set_item_stage(run_id, item_id, "latex_generation", "Selecting evidence-backed content and generating a one-page LaTeX resume plus DOCX copy"):
@@ -438,7 +407,7 @@ class ResumeManagerWorker:
                     tailored.keyword_coverage = coverage
                 item.status = "ready"
                 item.stage = "ready"
-                item.progress_message = "One-page PDF generated and text-layer/page-count checks passed; review the email draft before sending"
+                item.progress_message = "One-page PDF generated and text-layer/page-count checks passed"
                 item.completed_at = datetime.now(timezone.utc)
                 run = await session.get(ResumeBatchRun, run_id)
                 if run:

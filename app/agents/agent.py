@@ -15,6 +15,18 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+from app.job_assistant.chat_tools import JOB_TOOL_NAMES
+
+TOOL_ACTION_NAMES = {
+    "create_reminder",
+    "list_reminders",
+    "cancel_reminder",
+    "list_smart_home_devices",
+    "get_smart_home_status",
+    "control_smart_home_device",
+} | JOB_TOOL_NAMES
+
+
 class AgentState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
 
@@ -320,14 +332,7 @@ class HomeAIAgent:
         self.tool_calls_executed = any(
             isinstance(message, ToolMessage)
             and getattr(message, "name", None)
-            in {
-                "create_reminder",
-                "list_reminders",
-                "cancel_reminder",
-                "list_smart_home_devices",
-                "get_smart_home_status",
-                "control_smart_home_device",
-            }
+            in TOOL_ACTION_NAMES
             for message in result["messages"]
         )
         return result["messages"][-1]
@@ -384,14 +389,7 @@ class HomeAIAgent:
 
                 elif node_name == "tools":
                     for tool_message in node_messages:
-                        if getattr(tool_message, "name", None) in {
-                            "create_reminder",
-                            "list_reminders",
-                            "cancel_reminder",
-                            "list_smart_home_devices",
-                            "get_smart_home_status",
-                            "control_smart_home_device",
-                        }:
+                        if getattr(tool_message, "name", None) in TOOL_ACTION_NAMES:
                             self.tool_calls_executed = True
 
                         yield {

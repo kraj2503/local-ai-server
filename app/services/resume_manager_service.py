@@ -5,12 +5,8 @@ import hashlib
 import os
 import re
 import shutil
-import smtplib
-import ssl
 import uuid
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
-from email.utils import make_msgid
 from pathlib import Path
 from typing import Any
 
@@ -23,14 +19,12 @@ from app.db.models.career_profile import CareerProfile, CareerProfileRevision
 from app.db.models.job_listing import JobListing, JobMatch
 from app.db.models.job_research import RecruiterContact
 from app.db.models.resume_manager import (
-    ResumeApplicationEmail,
     ResumeBatchItem,
     ResumeBatchRun,
     ResumeVersion,
     TailoredResume,
 )
 from app.schemas.career_profile import CareerProfileData
-from app.schemas.resume_manager import ResumeApplicationEmailRequest
 from app.services.resume_import_service import ResumeImportError, extract_resume_text
 from app.services.resume_profile_parser import merge_into_profile, parse_master_resume
 
@@ -377,15 +371,14 @@ async def _run_payload(session: AsyncSession, run: ResumeBatchRun | None) -> dic
     if run is None:
         return None
     rows = await session.execute(
-        select(ResumeBatchItem, JobListing, TailoredResume, ResumeApplicationEmail)
+        select(ResumeBatchItem, JobListing, TailoredResume)
         .join(JobListing, JobListing.id == ResumeBatchItem.job_id)
         .outerjoin(TailoredResume, TailoredResume.item_id == ResumeBatchItem.id)
-        .outerjoin(ResumeApplicationEmail, ResumeApplicationEmail.item_id == ResumeBatchItem.id)
         .where(ResumeBatchItem.run_id == run.id)
         .order_by(ResumeBatchItem.created_at.asc(), ResumeBatchItem.id.asc())
     )
     items = []
-    for item, job, resume, email_record in rows.all():
+    for item, job, resume in rows.all():
         items.append({
             "id": str(item.id),
             "job_id": str(job.id),
@@ -399,17 +392,12 @@ async def _run_payload(session: AsyncSession, run: ResumeBatchRun | None) -> dic
             "match_score": item.match_score,
             "match_category": item.match_category,
             "research": item.research_data or {},
-            "suggested_recipient": item.suggested_recipient,
-            "email_subject": item.email_subject,
-            "email_body": item.email_body,
             "error": item.error,
             "tailored_resume_id": str(resume.id) if resume else None,
             "page_count": resume.page_count if resume else None,
             "has_docx": bool(resume and resume.docx_relative_path),
             "keyword_coverage": (resume.keyword_coverage or {}) if resume else None,
             "ats_validation": resume.ats_validation if resume else None,
-            "email_status": email_record.status if email_record else None,
-            "email_error": email_record.error if email_record else None,
         })
     return {
         "id": str(run.id),
@@ -451,106 +439,3 @@ async def request_resume_batch_cancel(session: AsyncSession, run_id: uuid.UUID) 
         await session.commit()
     payload = await get_resume_batch(session, run_id)
     return payload or {}
-
-
-def _smtp_send(settings, recipient: str, subject: str, body: str, attachment: bytes, filename: str, message_id: str) -> None:
-    username = (settings.gmail_smtp_username or "").strip()
-    secret = settings.gmail_smtp_app_password
-    if not username or secret is None or not secret.get_secret_value():
-        raise RuntimeError("Gmail SMTP sender address or app password is not configured.")
-    message = EmailMessage()
-    message["From"] = f"{settings.gmail_smtp_from_name} <{username}>"
-    message["To"] = recipient
-    message["Subject"] = subject
-    message["Message-ID"] = message_id
-    message.set_content(body)
-    message.add_attachment(attachment, maintype="application", subtype="pdf", filename=filename)
-    context = ssl.create_default_context()
-    password = secret.get_secret_value()
-    if settings.gmail_smtp_port == 465:
-        with smtplib.SMTP_SSL(settings.gmail_smtp_host, 465, context=context, timeout=30) as smtp:
-            smtp.login(username, password)
-            refused = smtp.send_message(message)
-    else:
-        with smtplib.SMTP(settings.gmail_smtp_host, settings.gmail_smtp_port, timeout=30) as smtp:
-            smtp.ehlo()
-            smtp.starttls(context=context)
-            smtp.ehlo()
-            smtp.login(username, password)
-            refused = smtp.send_message(message)
-    if refused:
-        raise smtplib.SMTPRecipientsRefused(refused)
-
-
-async def send_resume_application_email(
-    session: AsyncSession,
-    item_id: uuid.UUID,
-    payload: ResumeApplicationEmailRequest,
-) -> dict[str, Any]:
-    settings = get_settings()
-    if not settings.gmail_smtp_username or settings.gmail_smtp_app_password is None or not settings.gmail_smtp_app_password.get_secret_value():
-        raise HTTPException(status_code=503, detail="Gmail SMTP is not configured. Set GMAIL_SMTP_USERNAME and GMAIL_SMTP_APP_PASSWORD in .env.")
-    rows = await session.execute(
-        select(ResumeBatchItem, TailoredResume)
-        .join(TailoredResume, TailoredResume.item_id == ResumeBatchItem.id)
-        .where(ResumeBatchItem.id == item_id)
-        .with_for_update(of=ResumeBatchItem)
-    )
-    pair = rows.one_or_none()
-    if pair is None:
-        raise HTTPException(status_code=404, detail="A generated tailored resume for this job was not found.")
-    item, tailored = pair
-    if item.status != "ready":
-        raise HTTPException(status_code=409, detail="This job's tailored resume is not ready to send.")
-    pdf_path = resolve_private_path(tailored.pdf_relative_path)
-    if not pdf_path.is_file():
-        raise HTTPException(status_code=410, detail="The generated PDF is no longer available.")
-    attachment = pdf_path.read_bytes()
-    actual_hash = hashlib.sha256(attachment).hexdigest()
-    if actual_hash != tailored.pdf_sha256:
-        raise HTTPException(status_code=409, detail="The generated PDF failed its integrity check; regenerate the resume before sending.")
-
-    existing_result = await session.execute(
-        select(ResumeApplicationEmail).where(ResumeApplicationEmail.item_id == item_id).with_for_update()
-    )
-    email_record = existing_result.scalar_one_or_none()
-    if email_record and email_record.status in {"sent", "sending", "unknown"}:
-        raise HTTPException(status_code=409, detail=f"Email status is '{email_record.status}'. Duplicate sends are blocked; an unknown SMTP outcome must be checked in Gmail before any retry.")
-
-    message_id = make_msgid(domain=settings.gmail_smtp_username.partition("@")[2] or "localhost")
-    safe_company = re.sub(r"[^A-Za-z0-9_-]+", "_", (item.email_subject or "Application"))[:60].strip("_") or "Application"
-    if email_record is None:
-        email_record = ResumeApplicationEmail(
-            item_id=item_id, provider="gmail_smtp", status="sending", recipient=payload.recipient,
-            subject=payload.subject, body=payload.body, message_id=message_id,
-            attachment_sha256=actual_hash, attempt_count=1,
-        )
-        session.add(email_record)
-    else:
-        email_record.status = "sending"
-        email_record.recipient = payload.recipient
-        email_record.subject = payload.subject
-        email_record.body = payload.body
-        email_record.message_id = message_id
-        email_record.attachment_sha256 = actual_hash
-        email_record.attempt_count += 1
-        email_record.error = None
-    await session.commit()
-
-    try:
-        await asyncio.to_thread(
-            _smtp_send, settings, payload.recipient, payload.subject, payload.body,
-            attachment, f"{safe_company}_Resume.pdf", message_id,
-        )
-    except Exception as exc:
-        # SMTP may accept DATA before a socket error reaches the client. Never auto-retry.
-        email_record.status = "unknown"
-        email_record.error = f"{type(exc).__name__}: {str(exc)[:1500]}"
-        await session.commit()
-        raise HTTPException(status_code=502, detail="SMTP outcome is unknown. Check the Gmail Sent folder before retrying; Home AI has blocked an automatic duplicate.") from exc
-
-    email_record.status = "sent"
-    email_record.sent_at = datetime.now(timezone.utc)
-    email_record.error = None
-    await session.commit()
-    return {"status": "sent", "message_id": message_id, "recipient": payload.recipient}

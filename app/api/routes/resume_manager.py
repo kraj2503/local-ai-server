@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.pwa_auth import require_pwa_session, verify_same_origin
 from app.db.session import get_db_session
 from app.db.models.resume_manager import ResumeVersion, TailoredResume
-from app.schemas.resume_manager import ResumeApplicationEmailRequest
 from app.services.resume_manager_service import (
     activate_resume_version,
     create_resume_batch,
@@ -19,7 +18,6 @@ from app.services.resume_manager_service import (
     list_resume_versions,
     request_resume_batch_cancel,
     resolve_private_path,
-    send_resume_application_email,
     upload_resume_version,
     verify_source_version,
 )
@@ -162,14 +160,3 @@ async def download_tailored_resume(
         filename=f"HomeAI_Tailored_Resume{suffix}",
         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
-
-
-@router.post("/items/{item_id}/send-email")
-async def send_resume_email(
-    item_id: uuid.UUID,
-    payload: ResumeApplicationEmailRequest,
-    request: Request,
-    session: AsyncSession = Depends(get_db_session),
-):
-    verify_same_origin(request)
-    return await send_resume_application_email(session, item_id, payload)
