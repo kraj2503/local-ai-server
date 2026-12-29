@@ -55,7 +55,7 @@ def test_query_plan_covers_every_title_and_india_sources():
     assert len(queries) <= 40 and len(set(queries)) == len(queries)
     joined = "\n".join(queries)
     for title in PREFERRED:
-        assert f'"{title}" jobs ("pune" OR "Bengaluru") hiring now' in queries
+        assert f'"{title}" jobs pune hiring now' in queries and f'"{title}" jobs Bengaluru hiring now' in queries
     assert "site:instahyre.com" in joined and "site:hirist.tech" in joined and "Entrackr" in joined
 
 

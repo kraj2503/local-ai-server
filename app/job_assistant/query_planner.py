@@ -49,12 +49,14 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
     # job boards and employers, which global remote feeds do not cover.
     cities = [loc.strip() for loc in preferences.preferred_locations if isinstance(loc, str) and loc.strip()]
     city_expression = " OR ".join(f'"{city}"' for city in cities[:3]) or '"Bengaluru" OR "Pune"'
-    for title in titles:
-        add(f'"{title}" jobs ({city_expression}) hiring now')
+    # Simple one-city forms: nested OR groups return nothing on some search engines.
+    real_cities = [c for c in cities if "remote" not in c.casefold()][:2] or ["Bengaluru", "Pune"]
+    for title in titles[:3]:
+        for city in real_cities:
+            add(f'"{title}" jobs {city} hiring now')
     # These boards return individual vacancy URLs (verified through the search engine).
-    second = titles[1] if len(titles) > 1 else titles[0]
-    for domain in ("instahyre.com", "hirist.tech", "foundit.in", "wellfound.com/jobs", "apply.workable.com"):
-        add(f'site:{domain} ("{titles[0]}" OR "{second}") ({city_expression})')
+    for index, domain in enumerate(("instahyre.com", "hirist.tech", "foundit.in", "wellfound.com/jobs", "apply.workable.com")):
+        add(f'site:{domain} "{titles[index % len(titles)]}" {real_cities[0] if index < 3 else "India"}')
     add(f'(Razorpay OR Swiggy OR Zomato OR PhonePe OR CRED OR Meesho OR Flipkart OR Postman OR Zoho OR Freshworks) '
         f'("{titles[0]}" OR "{titles[-1]}") careers openings ({city_expression})')
 
