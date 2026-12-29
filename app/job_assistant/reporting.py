@@ -22,7 +22,9 @@ from app.db.models.job_discovery_report import JobDiscoveryReportDelivery
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
 from app.db.models.job_research import RecruiterContact
 from app.job_assistant.ats import identify_ats
-from app.job_assistant.resume_bundle import BundleResult, build_resume_bundle, zip_timestamp_label
+from app.job_assistant.resume_bundle import (
+    BundleResult, build_resume_bundle, profile_full_name, resumes_zip_filename, zip_timestamp_label,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -362,7 +364,7 @@ async def send_claimed_report(session: AsyncSession, run: JobDiscoveryRun, *, no
                     coverage_by_job[entry.job_id] = pct
             if bundle.zip_bytes:
                 resume_lines.append(f"{len(bundle.included)} tailored resume(s) attached in the ZIP (best match first; see 00_INDEX.csv).")
-                attachments.append((bundle.zip_bytes, "application", "zip", f"HomeAI_Resumes_{zip_timestamp_label()}.zip"))
+                attachments.append((bundle.zip_bytes, "application", "zip", resumes_zip_filename(await profile_full_name(session, None), zip_timestamp_label())))
             elif bundle.skipped or bundle.dropped_for_size:
                 resume_lines.append("No tailored resume could be attached.")
             reasons = Counter(

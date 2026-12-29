@@ -68,13 +68,48 @@ def safe_segment(value: str | None, limit: int = _MAX_SEGMENT) -> str:
     return text[:limit].strip("_")
 
 
-def candidate_file_stem(full_name: str | None) -> str:
+def candidate_name_stem(full_name: str | None) -> str:
+    """"First_Last" from the profile name, or "" when no usable name exists."""
     parts = [safe_segment(part, 30) for part in str(full_name or "").split()]
     parts = [part for part in parts if part]
     if not parts:
-        return "Resume"
-    name = "_".join([parts[0], parts[-1]] if len(parts) > 1 else parts)
-    return f"{name}_Resume"[:_MAX_SEGMENT]
+        return ""
+    return "_".join([parts[0], parts[-1]] if len(parts) > 1 else parts)
+
+
+def candidate_file_stem(full_name: str | None) -> str:
+    name = candidate_name_stem(full_name)
+    return f"{name}_Resume"[:_MAX_SEGMENT] if name else "Resume"
+
+
+def resume_download_filename(full_name: str | None, role: str | None, extension: str) -> str:
+    """"First_Last_Role.ext" for a single tailored resume download."""
+    stem = "_".join(part for part in (candidate_name_stem(full_name), safe_segment(role, 50)) if part) or "Resume"
+    return f"{stem}.{extension.lstrip('.')}"
+
+
+def resumes_zip_filename(full_name: str | None, timestamp_label: str) -> str:
+    name = candidate_name_stem(full_name)
+    return f"{name + '_' if name else ''}Resumes_{timestamp_label}.zip"
+
+
+async def profile_full_name(session: AsyncSession, profile_revision: int | None) -> str:
+    """Full name from the profile revision a resume was built from, else the current profile."""
+    snapshot: dict[str, Any] = {}
+    if profile_revision is not None:
+        revision = (await session.execute(
+            select(CareerProfileRevision).where(
+                CareerProfileRevision.profile_id == 1,
+                CareerProfileRevision.revision == profile_revision,
+            )
+        )).scalar_one_or_none()
+        snapshot = (revision.snapshot if revision else None) or {}
+    if not (snapshot.get("personal") or {}).get("full_name"):
+        from app.db.models.career_profile import CareerProfile
+
+        row = await session.get(CareerProfile, 1)
+        snapshot = (row.profile_data if row else None) or {}
+    return str((snapshot.get("personal") or {}).get("full_name") or "")
 
 
 def _csv_cell(value: Any) -> str:

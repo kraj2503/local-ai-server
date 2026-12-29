@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pwa_auth import require_pwa_session, verify_same_origin
 from app.db.session import get_db_session
+from app.db.models.job_listing import JobListing
 from app.db.models.resume_manager import ResumeVersion, TailoredResume
+from app.job_assistant.resume_bundle import profile_full_name, resume_download_filename
 from app.services.resume_manager_service import (
     activate_resume_version,
     create_resume_batch,
@@ -153,10 +155,11 @@ async def download_tailored_resume(
         "tex": "application/x-tex",
         "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     }[format]
-    suffix = f".{format}"
+    job = await session.get(JobListing, resume.job_id)
+    full_name = await profile_full_name(session, resume.profile_revision)
     return FileResponse(
         path,
         media_type=media_type,
-        filename=f"HomeAI_Tailored_Resume{suffix}",
+        filename=resume_download_filename(full_name, job.title if job else None, format),
         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )

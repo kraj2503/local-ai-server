@@ -93,3 +93,14 @@ def test_read_verified_rejects_checksum_mismatch_and_missing(tmp_path, monkeypat
     assert resume_bundle._read_verified("a.pdf", good) == b"hello"
     assert resume_bundle._read_verified("a.pdf", "0" * 64) is None
     assert resume_bundle._read_verified("missing.pdf", good) is None
+
+
+def test_download_filenames_use_candidate_name_and_role():
+    from app.job_assistant.resume_bundle import resume_download_filename, resumes_zip_filename
+
+    assert resume_download_filename("Kshitiz Raj", "Software Engineer, Payments", "pdf") == "Kshitiz_Raj_Software_Engineer_Payments.pdf"
+    assert resume_download_filename("Kshitiz Kumar Raj", "AI Engineer", ".docx") == "Kshitiz_Raj_AI_Engineer.docx"
+    assert resume_download_filename(None, None, "pdf") == "Resume.pdf"
+    assert resumes_zip_filename("Kshitiz Raj", "2026-12-29") == "Kshitiz_Raj_Resumes_2026-12-29.zip"
+    assert resumes_zip_filename("", "x") == "Resumes_x.zip"
+    assert "HomeAI" not in resume_download_filename("Kshitiz Raj", "x", "pdf")

@@ -13,8 +13,10 @@ from app.core.pwa_auth import require_pwa_session, verify_same_origin
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
 from app.db.models.job_discovery_report import JobDiscoveryReportDelivery
-from app.db.models.resume_manager import TailoredResume
-from app.job_assistant.resume_bundle import build_resume_bundle, zip_timestamp_label
+from app.db.models.resume_manager import ResumeBatchRun, TailoredResume
+from app.job_assistant.resume_bundle import (
+    build_resume_bundle, profile_full_name, resumes_zip_filename, zip_timestamp_label,
+)
 from app.db.models.job_research import CompanySource, RecruiterContact
 from app.db.models.scheduled_job import ScheduledJob
 from app.db.session import get_db_session
@@ -357,11 +359,13 @@ async def download_run_resumes_zip(
     )
     if bundle.zip_bytes is None:
         raise HTTPException(status_code=410, detail="The tailored resume files are no longer available.")
+    batch = await session.get(ResumeBatchRun, delivery.resume_batch_id)
+    full_name = await profile_full_name(session, batch.profile_revision if batch else None)
     return Response(
         content=bundle.zip_bytes,
         media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="HomeAI_Resumes_{zip_timestamp_label()}.zip"',
+            "Content-Disposition": f'attachment; filename="{resumes_zip_filename(full_name, zip_timestamp_label())}"',
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
         },
