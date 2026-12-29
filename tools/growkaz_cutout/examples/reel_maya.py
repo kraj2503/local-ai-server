@@ -45,52 +45,55 @@ def shot(sent, bg, chars, ov, cx=960, mood='dusk', zoom=(1.0, 1.14), cx2=None, *
 
 
 def part1():
-    maya = lambda x, **k: C('friend2', x, 1.4, **k)
+    maya = lambda x, **k: C('friend2', x, 1.05, **k)
     S = []
-    # 0  street, dusk: the goal
-    m, kid = maya(1060, pose='hold', expr='happy'), C('kid', 860, 1.35, expr='happy')
+    L, R_ = 825, 1095           # two-character stage inside the 607-wide window centred on x=960
+    # 0  street, dusk: the goal  (4.6 s)
+    m, kid = maya(R_, pose='hold', expr='happy'), C('kid', L, 1.05, expr='happy')
     def o(c, lt):
-        bigword(c, lt, 0.3, 960, 330, "$1,000", 100, (1, 0.86, 0.35)); icon(c, lt, 0.9, 960, 500, 'money', 1.0)
-        tag(c, lt, 1.6, 960, 740, "MAYA", "night-shift hero"); vcap(c, lt, 0.2, 4.2, "She saved for her brother's surgery")
-    S.append(shot((0, 0), 'street', [kid, m], o, mood='dusk'))
-    # 1  office: summoned
-    m, boss = maya(800, pose='idle', expr='worried', flip=True), C('boss', 1120, 1.4, pose='hips', expr='sly', flip=True)
+        bigword(c, lt, 0.3, 960, 360, "$1,000", 100, (1, 0.86, 0.35)); icon(c, lt, 0.9, 960, 470, 'money', 0.8)
+        tag(c, lt, 1.6, 960, 780, "MAYA", "night-shift hero"); vcap(c, lt, 0.2, 4.4, "She saved for her brother's surgery")
+    S.append(shot((0, 0), 'street', [kid, m], o, mood='dusk', zoom=(1.0, 1.1)))
+    # 1  office: summoned  (2.0 s)
+    m, boss = maya(L, pose='idle', expr='worried', flip=True), C('boss', R_, 1.05, pose='hips', expr='sly', flip=True)
     def o(c, lt):
-        tag(c, lt, 0.3, 960, 330, "CRANE", "the boss"); vcap(c, lt, 0.2, 2.2, "Then the boss called her in")
-    S.append(shot((1, 1), 'office', [m, boss], o, mood='day'))
-    # 2-3  accusation
-    m, boss = maya(800, pose='sad', expr='shock', e=[(3.4, 'sad')], flip=True), C('boss', 1120, 1.4, pose='point', expr='angry', talk=[(0.1, 2.0), (2.2, 4.4)], flip=True)
+        tag(c, lt, 0.3, R_, 430, "CRANE", "the boss"); vcap(c, lt, 0.2, 1.9, "Then the boss called her in")
+    S.append(shot((1, 1), 'office', [m, boss], o, mood='day', zoom=(1.0, 1.1)))
+    # 2-3  accusation  (4.3 s)
+    m = maya(L, pose='sad', expr='shock', e=[(3.4, 'sad')], flip=True)
+    boss = C('boss', R_, 1.05, pose='point', expr='angry', talk=[(0.1, 2.3), (2.4, 4.2)], flip=True)
     def o(c, lt):
-        speech(c, lt, boss, 0.2, 2.2, "The vault is empty.", cx=960); speech(c, lt, boss, 2.3, 4.6, "Your name is on the log.", cx=960)
-        stamp(c, lt, 3.0, 960, 560, "ACCUSED", rot=-0.08, size=44)
-    S.append(shot((2, 3), 'office', [m, boss], o, mood='day', zoom=(1.0, 1.2)))
-    # 4  night street: resolve
+        speech(c, lt, boss, 0.2, 2.3, "The vault is empty.", cx=960); speech(c, lt, boss, 2.4, 4.3, "Your name is on the log.", cx=960)
+        stamp(c, lt, 2.6, 960, 800, "ACCUSED", rot=-0.08, size=44)
+    S.append(shot((2, 3), 'office', [m, boss], o, mood='day', zoom=(1.0, 1.16)))
+    # 4  night street: resolve  (3.6 s)
     m = maya(960, pose='think', expr='angry')
     def o(c, lt):
-        icon(c, lt, 0.4, 960, 340, 'question', 1.3); vcap(c, lt, 0.2, 4.0, "Innocent, she hunted the truth")
-    S.append(shot((4, 4), 'street', [m], o, mood='night', zoom=(1.0, 1.2)))
-    # 5  roof: the thief
-    leo, m = C('friend1', 1130, 1.4, pose='hold', expr='sly'), maya(800, pose='cross', expr='shock')
+        icon(c, lt, 0.4, 960, 400, 'question', 1.1); vcap(c, lt, 0.2, 3.5, "Innocent, she hunted the truth")
+    S.append(shot((4, 4), 'street', [m], o, mood='night', zoom=(1.0, 1.15)))
+    # 5  roof: the thief  (4.2 s)
+    leo, m = C('friend1', R_, 1.05, pose='hold', expr='sly', flip=True), maya(L, pose='cross', expr='shock')
     def o(c, lt):
-        tag(c, lt, 0.3, 1130, 330, "LEO", "best friend"); icon(c, lt, 0.8, 1280, 640, 'bag', 0.9)
-        stamp(c, lt, 2.2, 800, 520, "THE THIEF", rot=0.07, size=40); vcap(c, lt, 0.2, 5.0, "At midnight she found the thief")
-    S.append(shot((5, 5), 'roof', [m, leo], o, mood='night', cx=960, cx2=1020))
-    # 6-7  confession
-    leo, m = C('friend1', 1130, 1.4, pose='sad', expr='sad', talk=[(0.1, 2.4), (2.6, 4.2)], flip=True), maya(800, pose='idle', expr='worried')
+        tag(c, lt, 0.3, R_, 430, "LEO", "best friend"); icon(c, lt, 0.8, 960, 700, 'bag', 0.7)
+        stamp(c, lt, 2.2, 960, 820, "THE THIEF", rot=0.07, size=40); vcap(c, lt, 0.2, 4.1, "At midnight she found the thief")
+    S.append(shot((5, 5), 'roof', [m, leo], o, mood='night', zoom=(1.0, 1.1)))
+    # 6-7  confession  (4.4 s)
+    leo = C('friend1', R_, 1.05, pose='sad', expr='sad', talk=[(0.1, 2.9), (3.0, 4.3)], flip=True)
+    m = maya(L, pose='idle', expr='worried')
     def o(c, lt):
-        speech(c, lt, leo, 0.2, 2.5, "My father owes everyone.", cx=960); speech(c, lt, leo, 2.6, 4.8, "I had no choice.", cx=960)
-    S.append(shot((6, 7), 'roof', [m, leo], o, mood='night', zoom=(1.0, 1.22)))
-    # 8  the choice
-    m, leo = maya(800, pose='think', expr='think'), C('friend1', 1130, 1.4, pose='sad', expr='sad', flip=True)
+        speech(c, lt, leo, 0.2, 2.9, "My father owes everyone.", cx=960); speech(c, lt, leo, 3.0, 4.4, "I had no choice.", cx=960)
+    S.append(shot((6, 7), 'roof', [m, leo], o, mood='night', zoom=(1.0, 1.2)))
+    # 8  the choice  (2.5 s)
+    m, leo = maya(L, pose='think', expr='think'), C('friend1', R_, 1.05, pose='sad', expr='sad', flip=True)
     def o(c, lt):
-        icon(c, lt, 0.4, 960, 360, 'scale', 1.4); vcap(c, lt, 0.2, 3.4, "Ruin him, or forgive him?")
-    S.append(shot((8, 8), 'roof', [m, leo], o, mood='night', zoom=(1.0, 1.24)))
-    # 9  resolution, warm
-    m, leo, kid = maya(960, pose='present', expr='happy'), C('friend1', 1180, 1.35, expr='happy', flip=True), C('kid', 760, 1.3, expr='happy')
+        icon(c, lt, 0.3, 960, 400, 'scale', 1.0); vcap(c, lt, 0.2, 2.4, "Ruin him, or forgive him?")
+    S.append(shot((8, 8), 'roof', [m, leo], o, mood='night', zoom=(1.0, 1.2)))
+    # 9  resolution, warm  (4.0 s)
+    m, leo, kid = maya(960, pose='present', expr='happy'), C('friend1', 1190, 1.0, expr='happy', flip=True), C('kid', 750, 1.05, expr='happy')
     def o(c, lt):
-        bigword(c, lt, 0.4, 960, 330, "SECOND", 90, (1, 0.86, 0.35)); bigword(c, lt, 0.8, 960, 440, "CHANCE", 90, (1, 0.86, 0.35))
-        icon(c, lt, 1.6, 960, 600, 'heart', 1.1)
-    S.append(shot((9, 9), 'apt', [kid, m, leo], o, mood='gold', couch_=False, zoom=(1.0, 1.16)))
+        bigword(c, lt, 0.4, 960, 300, "SECOND", 90, (1, 0.86, 0.35)); bigword(c, lt, 0.8, 960, 400, "CHANCE", 90, (1, 0.86, 0.35))
+        icon(c, lt, 1.6, 960, 480, 'heart', 0.7)
+    S.append(shot((9, 9), 'apt', [kid, m, leo], o, mood='gold', couch_=False, zoom=(1.0, 1.12)))
     return S
 
 
