@@ -199,6 +199,34 @@ def looks_like_job_category_page(title: str, description: str) -> bool:
     return any(marker in body_head for marker in category_markers)
 
 
+_TITLE_SEPARATORS = re.compile(r"\s+[-\u2013\u2014|:]\s+|\s*\|\s*")
+
+
+def looks_like_listing_page_title(title: str) -> bool:
+    """Deterministic, conservative check for aggregator/search pages saved as vacancies.
+
+    Rejects titles such as "Remote Software Developer Jobs - Crossover" or
+    "Best Remote Software Engineer Jobs 2026 | Built In". A single posting whose title
+    merely carries a trailing "- Careers - Company" suffix is NOT rejected.
+    """
+    title = " ".join((title or "").split())
+    if not title:
+        return False
+    segments = [part.strip() for part in _TITLE_SEPARATORS.split(title) if part.strip()]
+    head = segments[0] if segments else title
+    # Plural "jobs"/"openings" inside the role part, e.g. "AI Engineer Jobs (Work From Anywhere)".
+    if re.search(r"(?<=\S\s)(?:jobs|openings)\b", head, re.I):
+        return True
+    # "Jobs at Acme" suffix, "Top Companies Hiring Now", "123 jobs", "N open jobs".
+    if any(re.match(r"jobs at\b", part, re.I) for part in segments[1:]):
+        return True
+    if re.search(r"\b(?:top companies hiring|companies hiring now)\b", title, re.I):
+        return True
+    if re.search(r"\b[\d,]+\+?\s+(?:open\s+)?(?:jobs|openings|positions)\b", title, re.I):
+        return True
+    return False
+
+
 def extract_required_skills(text: str) -> list[str]:
     """Prefer explicit requirements/qualifications text over incidental mentions."""
     requirement_match = re.search(
@@ -243,7 +271,7 @@ def extract_job_fields(
     title = str((fetched_title if ats_api_verified or board_detail_verified else search_result.get("title")) or fetched_title or "").strip()
     if not title or not description or len(description) < (160 if feed_verified else 250):
         return None
-    if looks_like_job_category_page(title, description):
+    if looks_like_job_category_page(title, description) or looks_like_listing_page_title(title):
         return None
 
     try:
@@ -283,6 +311,8 @@ def extract_job_fields(
         r"\b(?:jobs? in|job openings|search results|open positions|careers at)\b",
         title, re.I,
     ):
+        return None
+    if looks_like_listing_page_title(title):
         return None
 
     location = _capture(

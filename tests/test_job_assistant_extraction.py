@@ -221,3 +221,35 @@ def test_expiry_detection_ignores_general_discussion_of_old_job_postings():
         "Some positions may have been filled in previous hiring cycles."
     )
     assert detect_expired_marker(text) is None
+
+
+def test_listing_page_titles_are_rejected():
+    from app.job_assistant.extraction import looks_like_listing_page_title as junk
+
+    for title, company in [
+        ("Remote Software Developer Jobs - Crossover", "Remote Software Developer"),
+        ("Best Remote Software Engineer Jobs 2026 | Built In", None),
+        ("Remote AI Engineer Jobs (Work From Anywhere) — TrulyRemote Dev", None),
+        ("full stack web developer Remote Jobs | Remotive.com", None),
+        ("Remote Fullstack Developer jobs worldwide - work from anywhere | Hirify", None),
+        ("Javascript developer, reactjs, node.js, redux jobs | Dice.com", None),
+        ("Remote Software Engineer Jobs | Top Companies Hiring Now - Contra", None),
+        ("Remote Freelance AI Developer Jobs [Dec 2026] | Toptal®", None),
+        ("AI Engineer - Jobs at Alstom", None),
+        ("Pune, Maharashtra Ai engineer Jobs - 2733 Open Jobs Today", None),
+    ]:
+        assert junk(title), title
+
+
+def test_real_vacancy_titles_are_kept():
+    from app.job_assistant.extraction import looks_like_listing_page_title as junk
+
+    for title, company in [
+        ("Principal AI Engineer (NLP & GenAI) - Careers - Vertical Magazine", "Vertical Magazine"),
+        ("AI Analyst - Careers - Array Ventures", "Array Ventures"),
+        ("Senior Software Engineer", "Acme"),
+        ("Software Engineer - Acme Corp", "Acme Corp"),
+        ("Backend Developer (Python) | Stripe", "Stripe"),
+        ("Jobs Platform Engineer - Acme", "Acme"),
+    ]:
+        assert not junk(title), title
