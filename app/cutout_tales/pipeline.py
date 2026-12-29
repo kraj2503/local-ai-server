@@ -97,7 +97,7 @@ def delete_job(settings: Settings, job_id: str) -> None:
 TEMPLATES = {"vault": "The Vault (hand-crafted reel)"}
 
 
-def create_job(settings: Settings, title: str, script: str, *, speed: float, use_llm: bool, music: str, orientation: str, template: str | None = None) -> dict[str, Any]:
+def create_job(settings: Settings, title: str, script: str, *, speed: float, use_llm: bool, music: str, orientation: str, template: str | None = None, ending: str = "none") -> dict[str, Any]:
     if template is not None and template not in TEMPLATES:
         raise CutoutError("Unknown template.")
     if template == "vault":  # fixed, hand-crafted shots; the story file is the script
@@ -119,7 +119,7 @@ def create_job(settings: Settings, title: str, script: str, *, speed: float, use
     job = {
         "id": job_id, "title": title.strip()[:120] or "Untitled", "status": "queued", "stage": "queued", "progress": 0,
         "error": None, "planner": None, "created_at": _now(), "updated_at": _now(), "lines": len(lines), "template": template,
-        "speed": speed, "use_llm": use_llm, "music": music, "orientation": orientation, "duration": None,
+        "speed": speed, "use_llm": use_llm, "music": music, "orientation": orientation, "ending": ending, "duration": None,
         "speakers": ([{"name": n.title(), "voice": v["voice"], "character": None} for n, v in json.loads(script)["cast"].items()] if template == "vault"
                      else [{"name": c["name"], "voice": c["voice"], "character": c["char"]} for c in cast.values()]),
         "has_video": False, "has_preview": False,
@@ -261,7 +261,8 @@ async def _run_stages(settings: Settings, job: dict[str, Any]) -> None:
     job["duration"] = round(duration, 1)
 
     await _stage(settings, job, "planning shots", 30)
-    spec, planner = await build_spec(timing, job["title"], cast, _llm(settings) if job["use_llm"] else None, orientation=job["orientation"])
+    spec, planner = await build_spec(timing, job["title"], cast, _llm(settings) if job["use_llm"] else None,
+                                    orientation=job["orientation"], ending=job.get("ending", "none"))
     (directory / "spec.json").write_text(json.dumps(spec, indent=2))
     job["planner"] = planner
 

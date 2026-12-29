@@ -8,6 +8,7 @@ spec.json (made by the Home AI planner, or by hand):
                            "mood": "dusk|night|day|gold",
                            "chars": [ {"n": "you", "x": 960, "s": 1.3, "pose": "idle", "expr": "happy", "flip": false,
                                        "talk": [[0.2, 2.0]], "g": [[2.0, "point"]], "e": [[1.0, "worried"]]} ],
+                           "dark": 0.3, "reveal": {"n": "boss", "x": 1250, "s": 1.05},   # tension; door + silhouette entrance
                            "overlays": [ {"k": "tag", "t": 0.4, "x": 400, "y": 300, "title": "X", "sub": "y"},
                                          {"k": "stamp", "t": 1, "x": 1400, "y": 300, "text": "SAVED"},
                                          {"k": "bigword", "t": 1, "x": 960, "y": 300, "text": "FAIRNESS", "size": 90},
@@ -25,7 +26,7 @@ import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, '..', 'examples'))
 from engine import *
-from money_explainer import Shot, C, speech, qlist, flow, SETS
+from money_explainer import Shot, C, speech, qlist, flow, SETS, draw_char
 import captions as CAP
 
 TIM = json.load(open(os.environ.get('TIMING', 'timing.json')))
@@ -90,6 +91,27 @@ def _overlay(o, chars):
     return None
 
 
+def _dark(a, tint=(0.02, 0.0, 0.06)):
+    """Tension: darken the whole shot (drawn over the cast)."""
+    def f(c, t): c.set_source_rgba(*tint, a); c.paint()
+    return f
+
+
+def _door(holder, who, door_x, scale):
+    """A door at door_x opens with light spilling out, then the silhouette of character `who` steps into it."""
+    def f(c, t):
+        lt = t - holder[0].t0; k = ease((lt - 0.5) / 1.2)
+        if k <= 0: return
+        g = cairo.LinearGradient(door_x + 80, 0, door_x - 370, 0); g.add_color_stop_rgba(0, 1, 0.8, 0.45, 0.55 * k); g.add_color_stop_rgba(1, 1, 0.8, 0.45, 0)
+        c.move_to(door_x + 40, 600); c.line_to(door_x + 40, 1040); c.line_to(door_x - 160, 1040); c.line_to(door_x - 330, 1000); c.close_path(); c.set_source(g); c.fill()
+        rrect(c, door_x, 560, 150, 480, 4); c.set_source_rgb(0.1, 0.06, 0.08); c.fill()
+        c.save(); c.translate(door_x + 50 - 52 * k, 0); rrect(c, 0, 575, 100 * k, 465, 3); c.set_source_rgb(1, 0.86, 0.55); c.fill(); c.restore()
+        if lt > 1.4:
+            e = ease((lt - 1.4) / 1.4); ch = C(who, door_x + 230 - 150 * e, scale, pose='idle', expr='neutral', flip=True)
+            c.push_group(); draw_char(c, ch, t, lt, 3); grp = c.pop_group(); c.set_source_rgba(0.03, 0.02, 0.05, 1); c.mask(grp)
+    return f
+
+
 def build_part(pi):
     shots = []
     for sd in SPEC['parts'][pi]['shots']:
@@ -104,8 +126,12 @@ def build_part(pi):
         args = {'mood': mood} if bg in ('apt', 'office', 'street', 'dinner', 'roof') else {}
         cx = _num(sd.get('cx'), 960, WIN / 2, W - WIN / 2) if VERT else 960
         zoom = (1.0, 1.08) if VERT else (1.0, 1.1)   # gentle push-in; never enough to crop the cast out
-        sh = Shot(pi, i0, i1, bg, chars, ov, zoom=zoom, focus=(cx, H * 0.55), bgargs=args); sh.cx = cx
-        shots.append(sh)
+        holder = []
+        dark = _num(sd.get('dark'), 0, 0, 0.5); rv = sd.get('reveal') if isinstance(sd.get('reveal'), dict) else None
+        parts = ([_dark(dark)] if dark else []) + ([_door(holder, rv.get('n') if rv.get('n') in CAST else 'boss', _num(rv.get('x'), 1250, 900, 1700), _num(rv.get('s'), 1.05, 0.9, 1.4))] if rv else [])
+        fg = (lambda c, t, parts=parts: [f(c, t) for f in parts]) if parts else None
+        sh = Shot(pi, i0, i1, bg, chars, ov, fg=fg, zoom=zoom, focus=(cx, H * 0.55), bgargs=args); sh.cx = cx
+        holder.append(sh); shots.append(sh)
     return shots
 
 

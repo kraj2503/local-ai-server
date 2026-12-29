@@ -2399,6 +2399,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--teal); }
 }
 
 .cutout-form,
+.cutout-prompt,
 .cutout-jobs {
   display: grid;
   gap: 10px;
@@ -2408,6 +2409,37 @@ input:focus, select:focus, textarea:focus { border-color: var(--teal); }
 .cutout-form textarea {
   resize: vertical;
   min-height: 180px;
+}
+
+.cutout-prompt {
+  grid-column: 1 / -1;
+  order: 3;
+}
+
+.cutout-prompt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 6px 14px;
+  align-content: start;
+}
+
+.cutout-prompt-grid label {
+  margin-top: 6px;
+}
+
+.cutout-prompt-output {
+  width: 100%;
+  min-height: 260px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+}
+
+.cutout-check-result {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--line, rgba(128, 128, 128, 0.3));
+  border-radius: 10px;
 }
 
 .cutout-options {

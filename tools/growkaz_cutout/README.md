@@ -47,6 +47,13 @@ voice and an on-screen character; `Name [af_bella]: line` picks the voice. Up to
 voice gender (otherwise voices alternate). Formats: vertical reel 9:16 (default) or landscape 16:9. Music: calm, suspense
 (heartbeat, riser, sudden drop before the last line) or none. The voice starts 0.5 s into the video.
 
+## What the planner does for any script
+- **Close-up** (one speaker, line ends in `?` or `!`, the last line, or right after a reveal): one character at 1.5x, arms kept in frame.
+- **Door reveal** (once per video): when narration mentions a door, footsteps, a creak, a shadow, etc. and a new character speaks next, a door opens with light and that character enters as a silhouette. They are not drawn on screen until they speak.
+- **Tension**: words like midnight, whisper, secret, vault, creaked darken the shot and switch daylight sets to night.
+- **Stamps**: ACCUSED, THE THIEF, LIAR, BETRAYED, CAUGHT... appear at key beats (at most one every 4 shots).
+- **Closing card**: `ending` = `continued` (TO BE CONTINUED) or `end` (THE END).
+
 ## How a job runs
 `script.txt` -> `script_parser.py` (speakers, voices, characters) -> `voice_cast.py` (Kokoro per line, exact line times,
 `words.json`) -> planner (`spec_builder.py`: deterministic layout and mouth timing, local LLM picks sets/moods/poses/overlays)

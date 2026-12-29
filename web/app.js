@@ -3726,8 +3726,85 @@ function cutoutUpdateCounts() {
   $("cutoutSpeedValue").textContent = `${Number($("cutoutSpeed").value).toFixed(2).replace(/0$/, "")}×`;
 }
 
+let cutoutOptions = null;
+
+async function cutoutLoadOptions() {
+  if (!cutoutOptions) cutoutOptions = await api("/cutout-tales/options");
+  return cutoutOptions;
+}
+
+function cutoutBuildPrompt(o) {
+  const v = (id) => $(id).value.trim();
+  const seconds = Number(v("cpLength"));
+  const chars = Number(v("cpChars"));
+  const words = Math.round(seconds * o.limits.words_per_second * 0.85);
+  const names = v("cpNames");
+  const voiceLine = (list) => list.map((x) => `${x.id} (${x.note})`).join("; ");
+  const castRule = chars
+    ? `Use the narrator plus exactly ${chars} named character${chars > 1 ? "s" : ""}${names ? ` called ${names}` : ""}. Never more than ${o.limits.max_speakers} speakers in total.`
+    : "Use only the narrator (no named characters).";
+  const stage = $("cutoutOrientation").value === "vertical"
+    ? "The video is a vertical 9:16 reel: at most 2 characters are on screen at once, so keep scenes to one or two people talking."
+    : "The video is landscape 16:9: up to 3 characters on screen at once.";
+  return [
+    `Write a ${seconds}-second ${v("cpGenre").toLowerCase()} short story script for a narrated cutout-animation video.`,
+    "",
+    `PREMISE: ${v("cpPremise") || "(choose an original premise)"}`,
+    `TONE: ${v("cpTone")}.`,
+    `OPENING: ${{ hook: "Grab attention in the very first sentence.", scene: "Open by setting the scene.", question: "Open with a question." }[v("cpHook")]}`,
+    `ENDING: ${{ cliffhanger: "Finish on a cliffhanger: the final line is a short, chilling reveal by a character, so the story feels unfinished.", twist: "End on a twist that recontextualises the story.", resolved: "End with a satisfying resolution.", bittersweet: "End bittersweet.", moral: "End with a one-line moral." }[v("cpEnding")]}`,
+    v("cpAvoid") ? `AVOID: ${v("cpAvoid")}.` : "",
+    "",
+    "OUTPUT FORMAT (strict, plain text only, no markdown, no scene headings, no stage directions, no emojis):",
+    "- One spoken line per row. Rows without a name are the NARRATOR.",
+    "- A character's line is written as `Name: what they say` (name, colon, line).",
+    "- Optional voice override: `Name [voice_id]: line`. Voices are chosen automatically by name, so only add it when needed.",
+    `- ${castRule}`,
+    `- About ${words} spoken words in total (about ${seconds} seconds). At most ${o.limits.max_lines} lines. Each line one or two short sentences, under 25 words.`,
+    "- Everything written is spoken aloud: no sound effects like *bang*, no parentheses, no brackets except the voice override. Write numbers and money the way they should be said (e.g. $1,000).",
+    `- ${stage}`,
+    "",
+    "CRAFT:",
+    "- Give characters distinct ways of speaking and a clear conflict between at least two of them.",
+    "- Mention places naturally (street, office, rooftop, apartment, dining room, stage) because the scene art follows the words.",
+    "- Build tension with short lines near the end. Use words like door, shadow, whisper, midnight, creaked when the mood calls for it: they trigger darker lighting and a door-and-silhouette reveal.",
+    "- Dramatic words such as accused, thief, lied, betrayed, caught, trapped appear on screen as stamps, so use them at key beats.",
+    "- Close-ups happen on a single speaker's question or exclamation, so end emotional beats with ? or !.",
+    "",
+    `AVAILABLE VOICES: narrator ${o.narrator.id} (${o.narrator.note}). Female: ${voiceLine(o.voices.female)}. Male: ${voiceLine(o.voices.male)}.`,
+    "",
+    "EXAMPLE OF THE FORMAT:",
+    "Maya worked night shifts for a year to save a thousand dollars.",
+    "Crane: The vault is empty. And your name is on the log.",
+    "Maya: Then why is it signed with my name?",
+    "Nobody answered. Somewhere behind her, a door creaked.",
+    "Leo: You should have kept quiet, Maya.",
+    "",
+    "Return only the script.",
+  ].filter((l, i, a) => l !== "" || a[i - 1] !== "").join("\n");
+}
+
+async function cutoutCheckScript() {
+  const box = $("cutoutCheck");
+  const script = $("cutoutScript").value.trim();
+  box.classList.remove("hidden");
+  if (!script) { box.textContent = "Paste a script first."; return; }
+  box.textContent = "Checking…";
+  try {
+    const r = await api("/cutout-tales/check", { method: "POST", body: JSON.stringify({ script }) });
+    box.replaceChildren();
+    if (!r.ok) { box.append(cutoutEl("strong", "cutout-error", r.error)); return; }
+    box.append(cutoutEl("strong", "", `${r.lines} lines · about ${r.estimated_seconds} s of video`));
+    r.speakers.forEach((sp) => box.append(cutoutEl("div", "", `${sp.name}: ${sp.lines} line${sp.lines === 1 ? "" : "s"} · voice ${sp.voice}${sp.narrator ? " (narrator)" : ` · ${sp.character}`}`)));
+    r.warnings.forEach((w) => box.append(cutoutEl("div", "cutout-error", `⚠ ${w}`)));
+  } catch (error) {
+    box.textContent = error.message;
+  }
+}
+
 async function cutoutOpen() {
   cutoutUpdateCounts();
+  cutoutLoadOptions().catch(() => {});
   try {
     const state = await api("/cutout-tales/status");
     const box = $("cutoutProblems");
@@ -3848,6 +3925,7 @@ async function cutoutSubmit(template) {
         use_llm: $("cutoutUseLlm").checked,
         music: $("cutoutMusic").value,
         orientation: $("cutoutOrientation").value,
+        ending: $("cutoutEnding").value,
       }),
     });
     toast("Video queued. It renders in the background.");
@@ -3866,3 +3944,22 @@ $("cutoutForm").addEventListener("submit", (event) => {
   cutoutSubmit(null);
 });
 $("cutoutVault").addEventListener("click", () => cutoutSubmit("vault"));
+$("cutoutCheckBtn").addEventListener("click", cutoutCheckScript);
+$("cutoutScript").addEventListener("input", () => $("cutoutCheck").classList.add("hidden"));
+$("cpLength").addEventListener("input", () => { $("cpLengthValue").textContent = `${$("cpLength").value} s`; });
+$("cpChars").addEventListener("input", () => { $("cpCharsValue").textContent = $("cpChars").value; });
+$("cpBuild").addEventListener("click", async () => {
+  try {
+    const out = $("cpOutput");
+    out.value = cutoutBuildPrompt(await cutoutLoadOptions());
+    out.classList.remove("hidden");
+    $("cpCopy").disabled = false;
+  } catch (error) {
+    toast(error.message);
+  }
+});
+$("cpCopy").addEventListener("click", async () => {
+  const out = $("cpOutput");
+  try { await navigator.clipboard.writeText(out.value); toast("Prompt copied."); }
+  catch { out.select(); toast("Press Ctrl/Cmd+C to copy."); }
+});
