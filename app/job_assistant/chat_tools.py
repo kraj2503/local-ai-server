@@ -33,6 +33,7 @@ JOB_TOOL_NAMES = {
     "get_resume_batch_status",
 }
 
+BATCH_ITEMS_SHOWN = 10
 _background_tasks: set[asyncio.Task] = set()
 _discovery_running = False
 
@@ -210,7 +211,12 @@ def build_job_tools(session, session_factory):
             f"Batch {batch['id'][:8]} ({batch.get('trigger', 'manual')}): {batch['status']}, "
             f"{batch['ready_count']} ready, {batch['failed_count']} failed of {batch['total_count']}."
         ]
-        for item in batch["items"]:
+        items = sorted(batch["items"], key=lambda item: -(item.get("match_score") or 0))
+        failed = [item for item in items if item["status"] == "failed"]
+        shown = (items[:BATCH_ITEMS_SHOWN] + [item for item in failed if item not in items[:BATCH_ITEMS_SHOWN]])[:BATCH_ITEMS_SHOWN + 5]
+        if len(items) > len(shown):
+            lines.append(f"Showing the {len(shown)} best-scoring items; the rest are in the Jobs tab.")
+        for item in shown:
             line = f"- {item['title']} at {item['company'] or 'unknown'}: {item['status']}"
             if item.get("tailored_resume_id"):
                 line += f" {_download_links(item['tailored_resume_id'], bool(item.get('has_docx')))}"
