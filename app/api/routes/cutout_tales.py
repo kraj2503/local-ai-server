@@ -21,7 +21,8 @@ _NO_STORE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "no
 
 class JobCreate(BaseModel):
     title: str = Field(min_length=1, max_length=120)
-    script: str = Field(min_length=20, max_length=20000)
+    script: str = Field(default="", max_length=20000)
+    template: Literal["vault"] | None = None
     speed: float = Field(default=1.0, ge=0.7, le=1.4)
     use_llm: bool = True
     music: Literal["none", "calm", "suspense"] = "calm"
@@ -53,13 +54,15 @@ async def create_job(
     settings: Settings = Depends(get_settings),
 ):
     verify_same_origin(request)
+    if payload.template is None and len(payload.script.strip()) < 20:
+        raise HTTPException(status_code=422, detail="Write a script of at least 20 characters, or pick a premade video.")
     state = pipeline.readiness(settings)
     if not state["ready"]:
         raise HTTPException(status_code=503, detail=" ".join(state["problems"]))
     try:
         job = pipeline.create_job(
             settings, payload.title, payload.script,
-            speed=payload.speed, use_llm=payload.use_llm, music=payload.music, orientation=payload.orientation,
+            speed=payload.speed, use_llm=payload.use_llm, music=payload.music, orientation=payload.orientation, template=payload.template,
         )
     except pipeline.CutoutError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

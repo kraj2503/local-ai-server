@@ -94,22 +94,34 @@ def delete_job(settings: Settings, job_id: str) -> None:
     shutil.rmtree(job_dir(settings, job_id), ignore_errors=True)
 
 
-def create_job(settings: Settings, title: str, script: str, *, speed: float, use_llm: bool, music: str, orientation: str) -> dict[str, Any]:
-    if len(script) > settings.cutout_tales_max_script_chars:
-        raise CutoutError(f"The script is longer than {settings.cutout_tales_max_script_chars} characters.")
-    try:
-        lines, cast = parse_script(script)
-    except ScriptError as exc:
-        raise CutoutError(str(exc)) from exc
+TEMPLATES = {"vault": "The Vault (hand-crafted reel)"}
+
+
+def create_job(settings: Settings, title: str, script: str, *, speed: float, use_llm: bool, music: str, orientation: str, template: str | None = None) -> dict[str, Any]:
+    if template is not None and template not in TEMPLATES:
+        raise CutoutError("Unknown template.")
+    if template == "vault":  # fixed, hand-crafted shots; the story file is the script
+        script = (settings.cutout_tales_tool_dir / "examples" / "vault_story.json").read_text()
+        lines, cast = [], {}
+        orientation, music, speed, use_llm = "vertical", "suspense", 1.0, False
+        title = title.strip() or TEMPLATES["vault"]
+    else:
+        if len(script) > settings.cutout_tales_max_script_chars:
+            raise CutoutError(f"The script is longer than {settings.cutout_tales_max_script_chars} characters.")
+        try:
+            lines, cast = parse_script(script)
+        except ScriptError as exc:
+            raise CutoutError(str(exc)) from exc
     job_id = uuid.uuid4().hex
     directory = job_dir(settings, job_id)
     directory.mkdir(parents=True, exist_ok=False)
     (directory / "script.txt").write_text(script.strip() + "\n")
     job = {
         "id": job_id, "title": title.strip()[:120] or "Untitled", "status": "queued", "stage": "queued", "progress": 0,
-        "error": None, "planner": None, "created_at": _now(), "updated_at": _now(), "lines": len(lines),
+        "error": None, "planner": None, "created_at": _now(), "updated_at": _now(), "lines": len(lines), "template": template,
         "speed": speed, "use_llm": use_llm, "music": music, "orientation": orientation, "duration": None,
-        "speakers": [{"name": c["name"], "voice": c["voice"], "character": c["char"]} for c in cast.values()],
+        "speakers": ([{"name": n.title(), "voice": v["voice"], "character": None} for n, v in json.loads(script)["cast"].items()] if template == "vault"
+                     else [{"name": c["name"], "voice": c["voice"], "character": c["char"]} for c in cast.values()]),
         "has_video": False, "has_preview": False,
     }
     _write_job(settings, job)
@@ -195,7 +207,44 @@ async def _stage(settings: Settings, job: dict[str, Any], stage: str, progress: 
     _write_job(settings, job)
 
 
+async def _run_vault(settings: Settings, job: dict[str, Any]) -> None:
+    """The hand-crafted reel: fixed shots (examples/reel_maya.py) over a four-voice cast and a suspense bed with a door creak."""
+    directory = job_dir(settings, job["id"])
+    py, tools = str(tool_python(settings)), settings.cutout_tales_tool_dir
+    env = {"TIMING": str(directory / "timing.json"), "WORDS": str(directory / "words.json")}
+    await _stage(settings, job, "voices and timing", 8)
+    shutil.copy(tools / "examples" / "vault_story.json", directory / "story.json")
+    await _run(settings, job, [py, str(tools / "scripts" / "voice_cast.py"), "story.json"],
+               extra_env={"KOKORO_DIR": str(settings.cutout_tales_kokoro_dir), "WHISPER_MODEL": settings.cutout_tales_whisper_model})
+    timing = json.loads((directory / "timing.json").read_text())[0]
+    words = json.loads((directory / "words.json").read_text())
+    duration = timing[-1]["t1"]
+    job.update(duration=round(duration, 1), planner="hand-crafted")
+    creak = next((w["t0"] for w in words if w["w"].lower().startswith("creaked")), timing[-2]["t0"])
+    await _stage(settings, job, "music and cues", 25)
+    await _run(settings, job, [py, str(tools / "scripts" / "music_bed.py"), "--duration", f"{duration:.2f}", "--out", "bed.wav", "--cues", "cues.wav",
+                               "--heart", f"{timing[6]['t0']:.2f}", "--creak", f"{creak:.2f}", "--riser", f"{timing[9]['t0'] - 2.2:.2f}", "--drop", f"{timing[9]['t0']:.2f}"])
+    reel = str(tools / "examples" / "reel_maya.py")
+    await _stage(settings, job, "preview", 32)
+    await _run(settings, job, [py, reel, "qc"], extra_env=env)
+    if (directory / "reel_qc.jpg").is_file():
+        (directory / "reel_qc.jpg").rename(directory / "qc1.jpg")
+        job["has_preview"] = True
+        _write_job(settings, job)
+    await _stage(settings, job, "rendering video", 38)
+    await _run(settings, job, [py, reel, "full"], extra_env=env)
+    await _stage(settings, job, "sound and mix", 88)
+    await _run(settings, job, [py, str(tools / "scripts" / "sfx.py"), reel], extra_env=env)
+    await _run(settings, job, ["ffmpeg", "-y", "-v", "error", "-i", "sfx.wav", "-i", "cues.wav", "-filter_complex", "amix=inputs=2:normalize=0", "sfx_all.wav"])
+    await _run(settings, job, [py, str(tools / "scripts" / "mix.py"), "reel_video.mp4", "final.mp4", "--voice", "voice.wav", "--sfx", "sfx_all.wav", "--music", "bed.wav", "--music-db", "-11"])
+    (directory / "reel_video.mp4").unlink(missing_ok=True)
+    job.update(status="succeeded", stage="done", progress=100, error=None, has_video=True)
+    _write_job(settings, job)
+
+
 async def _run_stages(settings: Settings, job: dict[str, Any]) -> None:
+    if job.get("template") == "vault":
+        return await _run_vault(settings, job)
     directory = job_dir(settings, job["id"])
     py, tools = str(tool_python(settings)), settings.cutout_tales_tool_dir
     lines, cast = parse_script((directory / "script.txt").read_text())

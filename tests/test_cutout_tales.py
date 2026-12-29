@@ -142,3 +142,13 @@ def test_create_job_rejects_empty_and_oversized_scripts(tmp_path):
         pipeline.create_job(settings, "t", "   ", speed=1.0, use_llm=False, music="none", orientation="vertical")
     with pytest.raises(pipeline.CutoutError):
         pipeline.create_job(settings, "t", "word " * 200, speed=1.0, use_llm=False, music="none", orientation="vertical")
+
+
+def test_vault_template_ignores_the_script_and_pins_its_settings(tmp_path):
+    settings = SimpleNamespace(cutout_tales_output_dir=tmp_path / "jobs", cutout_tales_max_script_chars=500,
+                               cutout_tales_tool_dir=Path(__file__).resolve().parents[1] / "tools" / "growkaz_cutout")
+    job = pipeline.create_job(settings, "", "", speed=1.3, use_llm=True, music="none", orientation="landscape", template="vault")
+    assert job["template"] == "vault" and job["orientation"] == "vertical" and job["music"] == "suspense" and job["use_llm"] is False
+    assert {s["name"] for s in job["speakers"]} == {"N", "Maya", "Crane", "Leo"}
+    with pytest.raises(pipeline.CutoutError):
+        pipeline.create_job(settings, "x", "", speed=1.0, use_llm=False, music="none", orientation="vertical", template="nope")

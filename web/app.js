@@ -3755,7 +3755,7 @@ function cutoutJobCard(job) {
   if (job.duration) meta.push(`${Math.round(job.duration)} s`);
   meta.push(job.orientation === "landscape" ? "16:9" : "9:16");
   if (job.speakers && job.speakers.length) meta.push(job.speakers.map((who) => `${who.name} (${who.voice})`).join(", "));
-  if (job.planner) meta.push(job.planner === "llm" ? "AI-planned shots" : job.planner === "mixed" ? "AI + simple shots" : "simple shots");
+  if (job.planner) meta.push(job.planner === "hand-crafted" ? "hand-crafted shots" : job.planner === "llm" ? "AI-planned shots" : job.planner === "mixed" ? "AI + simple shots" : "simple shots");
   card.append(cutoutEl("div", "muted tiny", meta.join(" · ")));
   if (job.status === "running" || job.status === "queued") {
     const bar = cutoutEl("div", "cutout-bar");
@@ -3826,17 +3826,24 @@ async function cutoutLoadJobs() {
 $("cutoutScript").addEventListener("input", cutoutUpdateCounts);
 $("cutoutSpeed").addEventListener("input", cutoutUpdateCounts);
 $("cutoutRefresh").addEventListener("click", cutoutLoadJobs);
-$("cutoutForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
+async function cutoutSubmit(template) {
   if (cutoutBusy) return;
+  const title = $("cutoutTitle").value.trim();
+  const script = $("cutoutScript").value.trim();
+  if (!template && (!title || script.length < 20)) {
+    toast("Add a title and a script of at least 20 characters, or try the premade video.");
+    return;
+  }
   cutoutBusy = true;
   $("cutoutSubmit").disabled = true;
+  $("cutoutVault").disabled = true;
   try {
     await api("/cutout-tales/jobs", {
       method: "POST",
       body: JSON.stringify({
-        title: $("cutoutTitle").value.trim(),
-        script: $("cutoutScript").value.trim(),
+        title: template ? "The Vault" : title,
+        script: template ? "" : script,
+        template: template || null,
         speed: Number($("cutoutSpeed").value),
         use_llm: $("cutoutUseLlm").checked,
         music: $("cutoutMusic").value,
@@ -3850,5 +3857,12 @@ $("cutoutForm").addEventListener("submit", async (event) => {
   } finally {
     cutoutBusy = false;
     $("cutoutSubmit").disabled = false;
+    $("cutoutVault").disabled = false;
   }
+}
+
+$("cutoutForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  cutoutSubmit(null);
 });
+$("cutoutVault").addEventListener("click", () => cutoutSubmit("vault"));

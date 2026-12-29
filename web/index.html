@@ -799,9 +799,9 @@
           <form id="cutoutForm" class="panel cutout-form">
             <div class="eyebrow">NEW VIDEO</div>
             <label for="cutoutTitle">Title</label>
-            <input id="cutoutTitle" maxlength="120" required placeholder="e.g. What if you were born as a king?">
+            <input id="cutoutTitle" maxlength="120" placeholder="e.g. What if you were born as a king?">
             <label for="cutoutScript">Script</label>
-            <textarea id="cutoutScript" rows="12" minlength="20" maxlength="20000" required placeholder="Maya worked night shifts to save a thousand dollars.&#10;Crane: The vault is empty. And your name is on the log.&#10;Maya: Then why is it signed with my name?"></textarea>
+            <textarea id="cutoutScript" rows="12" maxlength="20000" placeholder="Maya worked night shifts to save a thousand dollars.&#10;Crane: The vault is empty. And your name is on the log.&#10;Maya: Then why is it signed with my name?"></textarea>
             <p class="muted tiny">Plain lines are the narrator. <code>Name: line</code> gives that character their own voice and on-screen character; <code>Name [af_bella]: line</code> picks a voice. Up to 5 characters.</p>
             <div class="cutout-count muted tiny"><span id="cutoutScriptCount">0</span> characters · about <span id="cutoutScriptMinutes">0</span> min of speech</div>
             <div class="cutout-options">
@@ -815,6 +815,7 @@
             </div>
             <div class="story-form-actions">
               <button id="cutoutSubmit" class="primary-button" type="submit">Generate video</button>
+              <button id="cutoutVault" class="secondary-button" type="button" title="A 33-second suspense reel with four voices, built shot by shot">Premade: The Vault</button>
             </div>
             <p class="muted tiny">Renders in the background, one video at a time, at low priority. A 30-second reel takes a few minutes; longer videos scale with length. One video renders at a time.</p>
           </form>
