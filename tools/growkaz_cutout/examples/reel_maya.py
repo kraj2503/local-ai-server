@@ -21,7 +21,7 @@ def speech(c, lt, ch, t0, t1, txt, think=False, cx=960, dy=-170, **k):
     """Speech bubble kept inside the 9:16 window, tail aimed at the speaker's head."""
     if c is None: return
     hx, hy = ch['x'], ch['y'] - (560 if CAST[ch['n']].get('chibi') else 470) * ch['s'] * (0.62 if CAST[ch['n']].get('chibi') else 1)
-    bx = max(cx - WIN/2 + 190, min(cx + WIN/2 - 190, hx)); by = max(300, hy + dy)
+    bx = max(cx - WIN/2 + 215, min(cx + WIN/2 - 215, hx)); by = max(300, hy + dy)
     bubble(c, lt, t0, t1, bx, by, txt, tip=(hx - bx, hy - by - 30), size=32, maxw=360, think=think)
 
 
@@ -52,7 +52,7 @@ def part1():
     m, kid = maya(R_, pose='hold', expr='happy'), C('kid', L, 1.05, expr='happy')
     def o(c, lt):
         bigword(c, lt, 0.3, 960, 360, "$1,000", 100, (1, 0.86, 0.35)); icon(c, lt, 0.9, 960, 470, 'money', 0.8)
-        tag(c, lt, 1.6, 960, 780, "MAYA", "night-shift hero"); vcap(c, lt, 0.2, 4.4, "She saved for her brother's surgery")
+        tag(c, lt, 1.6, R_, 430, "MAYA", "night-shift hero"); vcap(c, lt, 0.2, 4.4, "She saved for her brother's surgery")
     S.append(shot((0, 0), 'street', [kid, m], o, mood='dusk', zoom=(1.0, 1.1)))
     # 1  office: summoned  (2.0 s)
     m, boss = maya(L, pose='idle', expr='worried', flip=True), C('boss', R_, 1.05, pose='hips', expr='sly', flip=True)
@@ -89,7 +89,7 @@ def part1():
         icon(c, lt, 0.3, 960, 400, 'scale', 1.0); vcap(c, lt, 0.2, 2.4, "Ruin him, or forgive him?")
     S.append(shot((8, 8), 'roof', [m, leo], o, mood='night', zoom=(1.0, 1.2)))
     # 9  resolution, warm  (4.0 s)
-    m, leo, kid = maya(960, pose='present', expr='happy'), C('friend1', 1190, 1.0, expr='happy', flip=True), C('kid', 750, 1.05, expr='happy')
+    m, leo, kid = maya(985, pose='present', expr='happy'), C('friend1', 1175, 1.0, expr='happy', flip=True), C('kid', 800, 1.0, expr='happy')
     def o(c, lt):
         bigword(c, lt, 0.4, 960, 300, "SECOND", 90, (1, 0.86, 0.35)); bigword(c, lt, 0.8, 960, 400, "CHANCE", 90, (1, 0.86, 0.35))
         icon(c, lt, 1.6, 960, 480, 'heart', 0.7)
