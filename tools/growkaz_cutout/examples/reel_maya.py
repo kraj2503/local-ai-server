@@ -44,7 +44,7 @@ def draw_caps(c, t, cx, y=150):
     if ch is None: return
     fade = ease((t - ch['t0']) / 0.08)
     font(c, 46, True); words = [w['w'].upper() for w in ch['words']]
-    space = te(c, 'M').x_advance * 0.38
+    space = te(c, 'M').x_advance * 0.55
     ww = [te(c, w).x_advance for w in words]; widths = [x + space for x in ww]
     lines, cur, cw = [], [], 0
     for i, wd in enumerate(widths):
@@ -56,7 +56,7 @@ def draw_caps(c, t, cx, y=150):
         total = sum(widths[i] for i in idxs) - space; x = cx - total / 2
         for i in idxs:
             w = ch['words'][i]; on = w['t0'] - 0.02 <= t < max(w['t1'], w['t0'] + 0.1)
-            k = 1 + (0.14 * back_out((t - w['t0']) / 0.12) if on else 0)
+            k = 1 + (0.07 * back_out((t - w['t0']) / 0.12) if on else 0)
             c.save(); c.translate(x + ww[i] / 2, y + li * 58); c.scale(k, k); c.move_to(-ww[i] / 2, 0); c.text_path(words[i])
             c.set_line_join(cairo.LINE_JOIN_ROUND); c.set_source_rgba(0.08, 0.05, 0.1, fade); c.set_line_width(10); c.stroke_preserve()
             col = COL[who] if on else (1, 1, 1); c.set_source_rgba(*col, fade); c.fill(); c.restore()
