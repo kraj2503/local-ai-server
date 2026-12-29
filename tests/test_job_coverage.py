@@ -56,4 +56,17 @@ def test_query_plan_covers_every_title_and_india_sources():
     joined = "\n".join(queries)
     for title in PREFERRED:
         assert f'"{title}" jobs ("pune" OR "Bengaluru") hiring now' in queries
-    assert "instahyre.com" in joined and "cutshort.io" in joined
+    assert "site:instahyre.com" in joined and "site:hirist.tech" in joined and "Entrackr" in joined
+
+
+def test_smartrecruiters_and_roundup_parsing():
+    from app.job_assistant.ats_boards import _slug_variants
+    from app.job_assistant.sources import extract_roundup_companies
+
+    sr = parse_board_jobs("smartrecruiters", "swiggy", {"content": [
+        {"id": "743", "name": "Software Engineer", "location": {"city": "Bengaluru", "country": "in"}}]})
+    assert sr == [{"title": "Software Engineer", "location": "Bengaluru, in", "url": "https://jobs.smartrecruiters.com/swiggy/743"}]
+    assert board_from_url("https://jobs.smartrecruiters.com/swiggy/743-software-engineer") == ("smartrecruiters", "swiggy")
+    assert _slug_variants("Acme Technologies Pvt Ltd") == ["acme"] or "acme" in _slug_variants("Acme Technologies Pvt Ltd")
+    assert extract_roundup_companies({"title": "From Boldfit To Origin — Indian Startups Raised Over $236 Mn This Week"}) == ["Boldfit", "Origin"]
+    assert extract_roundup_companies({"title": "Stripe raises $1B"}) == []

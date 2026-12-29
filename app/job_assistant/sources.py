@@ -404,3 +404,18 @@ def extract_funded_company(result: dict[str, Any]) -> str | None:
             return None
         return company[:100]
     return None
+
+
+def extract_roundup_companies(result: dict[str, Any]) -> list[str]:
+    """Company names from weekly funding-roundup headlines such as
+    "From Boldfit To Origin — Indian Startups Raised Over $236 Mn This Week"."""
+    title = " ".join(str(result.get("title") or "").split())
+    match = re.match(r"^From\s+(.{2,40}?)\s+to\s+(.{2,40}?)\s*(?:[—–:|,-]|\bIndian\b|\bStartups?\b)", title, re.I)
+    if not match:
+        return []
+    names = []
+    for raw in match.groups():
+        name = raw.strip(" -:|.,")
+        if 2 <= len(name) <= 40 and len(name.split()) <= 4:
+            names.append(name)
+    return names

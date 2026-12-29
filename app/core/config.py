@@ -127,7 +127,7 @@ class Settings(BaseSettings):
     job_discovery_results_per_query: int = Field(default=15, ge=1, le=20)
     job_discovery_max_search_queries: int = Field(default=40, ge=10, le=40)
     job_discovery_funding_research_enabled: bool = True
-    job_discovery_funding_company_limit: int = Field(default=3, ge=0, le=5)
+    job_discovery_funding_company_limit: int = Field(default=5, ge=0, le=5)
     # Additional public remote-job providers; polling state is persisted.
     job_discovery_jobicy_enabled: bool = True
     job_discovery_jobicy_poll_interval_hours: int = Field(default=1, ge=1, le=24)

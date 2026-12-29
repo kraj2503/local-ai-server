@@ -18,7 +18,7 @@ from app.core.config import Settings, get_settings
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
 from app.db.models.job_research import CompanySource, JobFeedSyncState, JobSourceBlocklist, JobSourceHealth, RecruiterContact
-from app.job_assistant.ats_boards import board_from_url, fetch_ats_board_candidates
+from app.job_assistant.ats_boards import board_from_url, fetch_ats_board_candidates, probe_company_boards
 from app.job_assistant.ats import ATSFetchError, ats_api_hostname, fetch_public_ats_posting, looks_like_search_or_category_url
 from app.job_assistant.extraction import detect_expired_marker, extract_job_fields, normalize_company_name
 from app.job_assistant.discovery_history import classify_discovery_status
@@ -26,7 +26,7 @@ from app.job_assistant.llm_extraction import extract_with_local_ollama_detailed
 from app.job_assistant.matching import calculate_job_match
 from app.job_assistant.normalization import canonicalize_url
 from app.job_assistant.query_planner import build_job_search_queries
-from app.job_assistant.sources import extract_funded_company, fetch_public_job_feeds
+from app.job_assistant.sources import extract_funded_company, extract_roundup_companies, fetch_public_job_feeds
 from app.job_assistant.job_board_parsers import (
     build_job_board_candidates_from_listing_pages,
     is_job_board_listing_url,
@@ -494,57 +494,80 @@ class JobDiscoveryService:
             return companies
         now = datetime.now(timezone.utc)
         for item in results:
-            company = extract_funded_company(item)
             raw_url = item.get("url")
-            if not company or not isinstance(raw_url, str):
+            single = extract_funded_company(item)
+            roundup = extract_roundup_companies(item) if not single else []
+            if not isinstance(raw_url, str) or not (single or roundup):
                 continue
             try:
-                source_url = canonicalize_url(raw_url)
+                base_url = canonicalize_url(raw_url)
             except ValueError:
                 continue
-            # If the search provider supplies a date, reject funding articles older
-            # than 90 days. Undated news remains a lead, never a verified vacancy.
-            published = item.get("published_date")
-            recency_status = "date_unverified"
-            if isinstance(published, str) and published.strip():
-                try:
-                    stamp = datetime.fromisoformat(published.replace("Z", "+00:00"))
-                    if stamp.tzinfo is None:
-                        stamp = stamp.replace(tzinfo=timezone.utc)
-                    if stamp < now - timedelta(days=90):
-                        continue
-                    recency_status = "within_90_days"
-                except ValueError:
-                    pass
-            existing_result = await self.session.execute(
-                select(CompanySource).where(CompanySource.source_url == source_url)
-            )
-            source = existing_result.scalar_one_or_none()
-            evidence = {
-                "headline": str(item.get("title") or "")[:500],
-                "snippet": str(item.get("snippet") or "")[:1500],
-                "published_date": published if isinstance(published, str) else None,
-                "recency_status": recency_status,
-                "research_status": "funding_lead_not_vacancy",
-            }
-            if source is None:
-                self.session.add(CompanySource(
-                    company_name=company, source_url=source_url,
-                    source_type="funding_announcement", evidence=evidence,
-                    relevance_score=0,
-                ))
-            else:
-                source.company_name = company
-                source.source_type = "funding_announcement"
-                source.evidence = evidence
-                source.last_verified_at = now
-            if company.casefold() not in {value.casefold() for value in companies}:
-                companies.append(company)
+            for company in ([single] if single else roundup):
+                source_url = base_url if single else f"{base_url}#{re.sub(r'[^a-z0-9]+', '-', company.casefold())}"
+                if await self._record_one_funding_lead(
+                    item, company, source_url, now=now, companies=companies,
+                ) and len(companies) >= limit:
+                    break
             if len(companies) >= limit:
                 break
         if companies:
             await self.session.commit()
         return companies
+
+    async def _record_one_funding_lead(
+        self, item: dict[str, Any], company: str, source_url: str, *, now: datetime, companies: list[str],
+    ) -> bool:
+        """Persist one funding lead; returns True when the lead was kept."""
+        # If the search provider supplies a date, reject funding articles older
+        # than 90 days. Undated news remains a lead, never a verified vacancy.
+        published = item.get("published_date")
+        recency_status = "date_unverified"
+        if isinstance(published, str) and published.strip():
+            try:
+                stamp = datetime.fromisoformat(published.replace("Z", "+00:00"))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                if stamp < now - timedelta(days=90):
+                    return False
+                recency_status = "within_90_days"
+            except ValueError:
+                pass
+        existing_result = await self.session.execute(
+            select(CompanySource).where(CompanySource.source_url == source_url)
+        )
+        source = existing_result.scalar_one_or_none()
+        evidence = {
+            "headline": str(item.get("title") or "")[:500],
+            "snippet": str(item.get("snippet") or "")[:1500],
+            "published_date": published if isinstance(published, str) else None,
+            "recency_status": recency_status,
+            "research_status": "funding_lead_not_vacancy",
+        }
+        if source is None:
+            self.session.add(CompanySource(
+                company_name=company, source_url=source_url,
+                source_type="funding_announcement", evidence=evidence,
+                relevance_score=0,
+            ))
+        else:
+            source.company_name = company
+            source.source_type = "funding_announcement"
+            source.evidence = evidence
+            source.last_verified_at = now
+        if company.casefold() not in {value.casefold() for value in companies}:
+            companies.append(company)
+        return True
+
+    async def _recent_funded_companies(self, *, days: int = 90, limit: int = 25) -> list[str]:
+        """Companies from funding announcements seen in the last `days`, newest first."""
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        rows = (await self.session.execute(
+            select(CompanySource.company_name)
+            .where(CompanySource.source_type == "funding_announcement", CompanySource.last_verified_at >= cutoff)
+            .order_by(CompanySource.last_verified_at.desc())
+        )).scalars().all()
+        return list(dict.fromkeys(name.strip() for name in rows if name and name.strip()))[:limit]
 
     async def _extract_candidate(
         self, item: dict[str, Any], payload: str, *, allow_llm: bool,
@@ -1006,6 +1029,8 @@ class JobDiscoveryService:
                 try:
                     known_rows = (await self.session.execute(select(JobListing.canonical_url))).scalars().all()
                     known_boards = {b for b in (board_from_url(u) for u in known_rows) if b}
+                    funded = list(dict.fromkeys([*funded_companies, *await self._recent_funded_companies()]))
+                    known_boards |= await probe_company_boards(funded, blocked_domains=self._blocked_domains)
                     ats_candidates, ats_errors, boards_scanned = await fetch_ats_board_candidates(
                         preferred_titles=list(profile.preferences.preferred_titles or [profile.professional_headline or "software engineer"]),
                         preferred_locations=list(profile.preferences.preferred_locations or []),

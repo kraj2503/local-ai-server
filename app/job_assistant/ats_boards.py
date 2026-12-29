@@ -32,6 +32,13 @@ SEED_BOARDS: tuple[tuple[str, str], ...] = tuple(
         "mixpanel fivetran squarespace"
     ).split()]
     + [("lever", s) for s in "palantir cred meesho zeta nium mindtickle jumpcloud".split()]
+    # Indian employers (verified live 2026-12-29)
+    + [("greenhouse", s) for s in (
+        "groww slice inmobi glance porter zenoti observeai sigmoid turing pubmatic druva yugabyte sumologic"
+    ).split()]
+    + [("lever", s) for s in "paytm pocketfm fi".split()]
+    + [("ashby", s) for s in "navi scaler thoughtworks atlan bounce".split()]
+    + [("smartrecruiters", s) for s in "swiggy freshworks mindtickle whatfix unacademy".split()]
     + [("ashby", s) for s in (
         "openai notion ramp linear cohere supabase perplexity sarvam elevenlabs harvey replit "
         "pinecone langchain modal anyscale sierra decagon writer cognition"
@@ -54,6 +61,8 @@ def board_from_url(url: str) -> tuple[str, str] | None:
         return None
     if provider in {"greenhouse", "lever", "ashby"} and parts and SLUG.fullmatch(parts[0]):
         return provider, parts[0]
+    if (urlsplit(url).hostname or "").casefold() == "jobs.smartrecruiters.com" and parts and SLUG.fullmatch(parts[0]):
+        return "smartrecruiters", parts[0]
     return None
 
 
@@ -88,6 +97,7 @@ def _board_endpoint(provider: str, slug: str) -> str:
         "greenhouse": f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs",
         "lever": f"https://api.lever.co/v0/postings/{slug}?mode=json",
         "ashby": f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
+        "smartrecruiters": f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100&country=in",
     }[provider]
 
 
@@ -124,7 +134,54 @@ def parse_board_jobs(provider: str, slug: str, data: Any) -> list[dict[str, str]
                     "title": str(job["title"]), "location": location,
                     "url": f"https://jobs.ashbyhq.com/{slug}/{job['id']}",
                 })
+    elif provider == "smartrecruiters":
+        for job in (data.get("content") if isinstance(data, dict) else None) or []:
+            if isinstance(job, dict) and job.get("id") and job.get("name"):
+                loc = job.get("location") if isinstance(job.get("location"), dict) else {}
+                location = ", ".join(str(loc.get(k)) for k in ("city", "country") if loc.get(k))
+                if loc.get("remote"):
+                    location = f"{location} Remote".strip()
+                out.append({
+                    "title": str(job["name"]), "location": location,
+                    "url": f"https://jobs.smartrecruiters.com/{slug}/{job['id']}",
+                })
     return out
+
+
+def _slug_variants(company: str) -> list[str]:
+    name = re.sub(r"\b(?:pvt|private|ltd|limited|inc|llc|technologies|technology|labs|india)\b\.?", " ", company, flags=re.I)
+    words = re.findall(r"[a-z0-9]+", name.casefold())
+    variants = ["".join(words), "-".join(words)]
+    return [v for v in dict.fromkeys(variants) if SLUG.fullmatch(v) and len(v) >= 4]
+
+
+async def probe_company_boards(
+    companies: list[str], *, blocked_domains: set[str] | None = None, concurrency: int = 10,
+) -> set[tuple[str, str]]:
+    """Find public ATS boards for companies (e.g. recently funded ones) by exact slug match."""
+    blocked = blocked_domains or set()
+    semaphore = asyncio.Semaphore(concurrency)
+    found: set[tuple[str, str]] = set()
+    async with httpx.AsyncClient(timeout=BOARD_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+        async def one(provider: str, slug: str) -> None:
+            endpoint = _board_endpoint(provider, slug)
+            if (urlsplit(endpoint).hostname or "") in blocked:
+                return
+            async with semaphore:
+                try:
+                    response = await client.get(endpoint, headers={"Accept": "application/json", "User-Agent": "HomeAIResearch/1.0"})
+                    if response.status_code != 200 or len(response.content) > MAX_BOARD_BYTES:
+                        return
+                    if parse_board_jobs(provider, slug, response.json()):
+                        found.add((provider, slug))
+                except (httpx.HTTPError, ValueError):
+                    return
+        await asyncio.gather(*(
+            one(provider, slug)
+            for company in companies for slug in _slug_variants(company)
+            for provider in ("greenhouse", "lever", "ashby", "smartrecruiters")
+        ))
+    return found
 
 
 async def fetch_ats_board_candidates(

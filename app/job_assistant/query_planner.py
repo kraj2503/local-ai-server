@@ -51,8 +51,10 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
     city_expression = " OR ".join(f'"{city}"' for city in cities[:3]) or '"Bengaluru" OR "Pune"'
     for title in titles:
         add(f'"{title}" jobs ({city_expression}) hiring now')
-    for domain in ("instahyre.com", "cutshort.io", "hirist.tech", "foundit.in", "wellfound.com/location/india"):
-        add(f'site:{domain} "{titles[0]}"')
+    # These boards return individual vacancy URLs (verified through the search engine).
+    second = titles[1] if len(titles) > 1 else titles[0]
+    for domain in ("instahyre.com", "hirist.tech", "foundit.in", "wellfound.com/jobs", "apply.workable.com"):
+        add(f'site:{domain} ("{titles[0]}" OR "{second}") ({city_expression})')
     add(f'(Razorpay OR Swiggy OR Zomato OR PhonePe OR CRED OR Meesho OR Flipkart OR Postman OR Zoho OR Freshworks) '
         f'("{titles[0]}" OR "{titles[-1]}") careers openings ({city_expression})')
 
@@ -88,6 +90,8 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
     # Funding is a company discovery signal, not a vacancy.
     add(f'AI startups raised funding hiring worldwide past 90 days {year}')
     add(f'"{titles[0]}" startup funding raised Series A OR Series B past 90 days')
+    add(f'Indian startups raised funding this week Inc42 Entrackr {year}')
+    add(f'"{titles[0]}" Indian startup funding raised Series A OR Series B past 90 days')
     add(f'venture funding announcements from technology companies hiring globally {year}')
 
     skills = [item.strip() for item in profile.skills[:6] if isinstance(item, str) and item.strip()]
