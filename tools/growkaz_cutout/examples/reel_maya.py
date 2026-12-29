@@ -44,7 +44,8 @@ def draw_caps(c, t, cx, y=150):
     if ch is None: return
     fade = ease((t - ch['t0']) / 0.08)
     font(c, 46, True); words = [w['w'].upper() for w in ch['words']]
-    widths = [te(c, w + ' ').x_advance for w in words]
+    space = te(c, 'M').x_advance * 0.38
+    ww = [te(c, w).x_advance for w in words]; widths = [x + space for x in ww]
     lines, cur, cw = [], [], 0
     for i, wd in enumerate(widths):
         if cur and cw + wd > WIN - 50: lines.append(cur); cur, cw = [], 0
@@ -52,11 +53,11 @@ def draw_caps(c, t, cx, y=150):
     lines.append(cur)
     who = ch['words'][0]['who']
     for li, idxs in enumerate(lines):
-        total = sum(widths[i] for i in idxs); x = cx - total / 2
+        total = sum(widths[i] for i in idxs) - space; x = cx - total / 2
         for i in idxs:
             w = ch['words'][i]; on = w['t0'] - 0.02 <= t < max(w['t1'], w['t0'] + 0.1)
             k = 1 + (0.14 * back_out((t - w['t0']) / 0.12) if on else 0)
-            c.save(); c.translate(x + widths[i] / 2, y + li * 58); c.scale(k, k); c.move_to(-widths[i] / 2, 0); c.text_path(words[i])
+            c.save(); c.translate(x + ww[i] / 2, y + li * 58); c.scale(k, k); c.move_to(-ww[i] / 2, 0); c.text_path(words[i])
             c.set_line_join(cairo.LINE_JOIN_ROUND); c.set_source_rgba(0.08, 0.05, 0.1, fade); c.set_line_width(10); c.stroke_preserve()
             col = COL[who] if on else (1, 1, 1); c.set_source_rgba(*col, fade); c.fill(); c.restore()
             x += widths[i]
@@ -140,9 +141,9 @@ def part1():
     leo = C('friend1', R_, 1.05, pose='sad', expr='worried', talk=say(7), flip=True); m = maya(L, pose='cross', expr='shock')
     S.append(shot((7, 7), 'roof', [m, leo], None, mood='night', zoom=(1.12, 1.32), fg=dark(0.3)))
     # 8  the door
-    m = maya(870, pose='idle', expr='worried'); leo = C('friend1', 1030, 1.05, pose='idle', expr='shock')
+    m = maya(900, pose='idle', expr='worried'); leo = C('friend1', 1055, 1.05, pose='idle', expr='shock')
     holder = []
-    s8 = shot((8, 8), 'roof', [m, leo], None, mood='night', cx=1050, zoom=(1.1, 1.3), fg=door(holder)); holder.append(s8); S.append(s8)
+    s8 = shot((8, 8), 'roof', [m, leo], None, mood='night', cx=1120, zoom=(1.05, 1.2), fg=door(holder)); holder.append(s8); S.append(s8)
     # 9  the reveal
     boss = C('boss', 960, 1.5, pose='hips', expr='sly', talk=say(9), flip=False)
     def o(c, lt): stamp(c, lt, 1.5, 960, 860, "TO BE CONTINUED", rot=-0.05, size=38)
