@@ -52,6 +52,7 @@ ENDINGS = {"continued": "TO BE CONTINUED", "end": "THE END"}
 SHOT_KINDS = ("wide", "closeup", "reveal")
 _SET_CYCLE = ("apt", "street", "office", "roof", "dinner", "night", "stage")
 _MOOD_CYCLE = ("dusk", "day", "gold", "night")
+_CLOSEUP_POSES = ("idle", "hips", "cross", "think", "sad", "hold", "shrug")
 _POSE_CYCLE = ("present", "point", "hold", "hips")
 
 
@@ -226,6 +227,8 @@ def _chars(shot: dict[str, Any], cast: Cast, layout: Layout, poses: dict[str, st
         expr = (exprs or {}).get(who) or ("sly" if kind == "closeup" and shot["tension"] and lines else
                                          "think" if text.endswith("?") else "angry" if text.endswith("!") else "worried" if shot["tension"] else "neutral")
         pose = (poses or {}).get(who) or (_POSE_CYCLE[(shot["index"] + k) % len(_POSE_CYCLE)] if lines and kind != "closeup" else "hips" if kind == "closeup" and lines else "idle")
+        if kind == "closeup" and pose not in _CLOSEUP_POSES:  # outstretched arms at 1.5x would leave the frame
+            pose = "hips"
         out.append({"n": cast[who]["char"], "who": who, "x": x, "s": scale, "pose": pose, "expr": expr, "flip": flip, "talk": talk})
     return out
 

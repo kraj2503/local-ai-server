@@ -37,7 +37,7 @@ invent); say "ATS-readability checks passed", never "passes all ATS".
 | `app/job_assistant/` | discovery, sources, ATS boards, extraction, matching, role matching, reporting, resume bundle, chat tools |
 | `app/services/` | resume generation (LaTeX, DOCX), resume worker, profile parser, chat service |
 | `app/db/models/`, `migrations/` | SQLAlchemy models; Alembic (single head `7a1c3e5d9b20`) |
-| `app/cutout_tales/`, `tools/growkaz_cutout/` | Cutout Tales: script-to-video generator (section in the PWA, `/pwa/cutout-tales/*`). Jobs and files live on disk under `CUTOUT_TALES_OUTPUT_DIR`, no DB. Renderer is a standalone Python+pycairo tool with its own venv; setup in its README (`setup_dell.sh`, needs sudo apt once) |
+| `app/cutout_tales/`, `tools/growkaz_cutout/` | Cutout Tales: script-to-video generator (section in the PWA, `/pwa/cutout-tales/*`). Jobs and files live on disk under `CUTOUT_TALES_OUTPUT_DIR`, no DB. Renderer is a standalone Python+pycairo tool with its own venv; setup in its README (`setup_dell.sh`, works with or without sudo). Planner (`spec_builder.py`) decides wide / close-up / door-reveal shots, tension lighting, stamps and an optional closing card deterministically; the local LLM only styles them. `options.py` feeds `/options` and `/check`, which power the story-prompt builder and script checker in the UI. Premade hand-crafted reel: `template=vault` |
 | `web/` | PWA: `index.html`, `app.js`, `styles.css`, `sw.js` (bump `CACHE_NAME` when `web/*` changes) |
 | `scripts/` | one-off tools, e.g. `deactivate_junk_listings.py` |
 | `tests/` | pytest suite |

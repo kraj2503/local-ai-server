@@ -194,3 +194,12 @@ def test_check_script_reports_speakers_length_and_errors():
     assert options.check_script("x" * 30, 10)["ok"] is False
     opts = options.story_options(5000)
     assert opts["limits"]["max_speakers"] == 5 and opts["voices"]["female"] and "closeup" not in str(opts["scenes"])
+
+
+def test_closeups_never_use_wide_arm_poses():
+    from app.cutout_tales.spec_builder import Layout, _chars
+
+    shot = {"present": ["CRANE"], "kind": "closeup", "speakers": ["CRANE"], "tension": False, "index": 0, "t0": 0.0, "duration": 3.0,
+            "lines": [{"who": "CRANE", "t0": 0.0, "t1": 2.0, "text": "Look at me!"}]}
+    out = _chars(shot, _story_cast(), Layout("vertical"), poses={"CRANE": "point"})
+    assert out[0]["pose"] == "hips" and out[0]["s"] > 1.3
