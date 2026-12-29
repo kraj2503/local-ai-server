@@ -68,7 +68,7 @@ class Layout:
         self.close_scale = 1.5 if self.vertical else 1.6
         self.reveal_cx = 1120 if self.vertical else 960           # camera centre, so the door at the right edge stays in view
         self.door_x = 1250 if self.vertical else 1650
-        self.reveal_xs = [900, 1055] if self.vertical else [560, 960]
+        self.reveal_xs = [975, 1110] if self.vertical else [560, 960]
         self.tag_y = 430 if self.vertical else 300
         self.top_y = 330 if self.vertical else 200
         self.stamp = (960, 820) if self.vertical else (1500, 700)
