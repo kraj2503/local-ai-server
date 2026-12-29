@@ -1,17 +1,75 @@
-{"cast": {"N": {"voice": "bm_george", "speed": 0.98},
-          "MAYA": {"voice": "af_heart", "speed": 1.0},
-          "CRANE": {"voice": "am_onyx", "speed": 0.9},
-          "LEO": {"voice": "am_adam", "speed": 1.0}},
- "lead_in": 0.3, "tail": 1.6,
+{
+ "cast": {
+  "N": {
+   "voice": "bm_george",
+   "speed": 1.08
+  },
+  "MAYA": {
+   "voice": "af_heart",
+   "speed": 1.0
+  },
+  "CRANE": {
+   "voice": "am_onyx",
+   "speed": 0.95
+  },
+  "LEO": {
+   "voice": "am_adam",
+   "speed": 1.0
+  }
+ },
+ "lead_in": 0.3,
+ "tail": 1.3,
  "lines": [
-  {"who": "N", "text": "Maya worked night shifts to save a thousand dollars for her little brother's surgery.", "gap": 0.35},
-  {"who": "N", "text": "Then her boss called her in.", "gap": 0.3},
-  {"who": "CRANE", "text": "The vault is empty. And your name is on the log.", "gap": 0.4},
-  {"who": "N", "text": "Maya knew she was innocent, so she hunted for the truth.", "gap": 0.35},
-  {"who": "N", "text": "At midnight, she found the thief: her best friend, Leo.", "gap": 0.4},
-  {"who": "LEO", "text": "My father owes everyone. I had no choice.", "gap": 0.35},
-  {"who": "MAYA", "text": "Then why is the log signed with my name?", "gap": 0.45},
-  {"who": "LEO", "text": "I never opened that vault. Someone gave me the key.", "gap": 0.7},
-  {"who": "N", "text": "Behind them, the rooftop door creaked open.", "gap": 1.0},
-  {"who": "CRANE", "text": "Hello, Maya.", "speed": 0.8, "gap": 0.3}
- ]}
+  {
+   "who": "N",
+   "text": "Maya worked night shifts to save a thousand dollars for her little brother's surgery.",
+   "gap": 0.3
+  },
+  {
+   "who": "N",
+   "text": "Then her boss called her in.",
+   "gap": 0.25
+  },
+  {
+   "who": "CRANE",
+   "text": "The vault is empty. And your name is on the log.",
+   "gap": 0.35
+  },
+  {
+   "who": "N",
+   "text": "Maya knew she was innocent, so she hunted for the truth.",
+   "gap": 0.3
+  },
+  {
+   "who": "N",
+   "text": "At midnight, she found the thief: her best friend, Leo.",
+   "gap": 0.35
+  },
+  {
+   "who": "LEO",
+   "text": "My father owes everyone. I had no choice.",
+   "gap": 0.3
+  },
+  {
+   "who": "MAYA",
+   "text": "Then why is the log signed with my name?",
+   "gap": 0.4
+  },
+  {
+   "who": "LEO",
+   "text": "I never opened that vault. Someone gave me the key.",
+   "gap": 0.65
+  },
+  {
+   "who": "N",
+   "text": "Behind them, the rooftop door creaked open.",
+   "gap": 0.95
+  },
+  {
+   "who": "CRANE",
+   "text": "Hello, Maya.",
+   "speed": 0.8,
+   "gap": 0.25
+  }
+ ]
+}
