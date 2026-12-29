@@ -19,9 +19,8 @@ Then restart the service so the new routes load:
 `sudo systemctl restart local-ai-server && journalctl -u local-ai-server -n 20 --no-pager`
 
 Settings (env / `.env`, all optional): `CUTOUT_TALES_OUTPUT_DIR` (default `/home/raj/homeai-cutout-tales/jobs`),
-`CUTOUT_TALES_VOICE_ENGINE` (`piper` default, reuses the Story Studio Piper voice; or `kokoro` with
-`CUTOUT_TALES_KOKORO_DIR`), `CUTOUT_TALES_LLM_MODEL` (default `qwen3:8b` via local Ollama),
-`CUTOUT_TALES_MUSIC_PATH` (royalty-free MP3 bed), `CUTOUT_TALES_PYTHON`.
+`CUTOUT_TALES_KOKORO_DIR` (default `/home/raj/kokoro-models`: `kokoro-v1.0.onnx` + `voices-v1.0.bin` from the kokoro-onnx releases), `CUTOUT_TALES_LLM_MODEL` (default `qwen3:8b` via local Ollama),
+`CUTOUT_TALES_WHISPER_MODEL` (word timing, default `base.en`), `CUTOUT_TALES_PYTHON`.
 
 ## Requirements
 | Need | For | Required |
@@ -30,12 +29,11 @@ Settings (env / `.env`, all optional): `CUTOUT_TALES_OUTPUT_DIR` (default `/home
 | `pycairo`, `numpy`, `pillow` | frame drawing, SFX synth | yes |
 | `libcairo2-dev`, `pkg-config`, `python3-dev` (apt) | building pycairo | yes (needs sudo once) |
 | `ffmpeg` / `ffprobe` | encode, mix, loudness, concat | yes |
-| Piper + voice model (already installed for Story Studio) | narration | yes, unless using Kokoro |
+| `kokoro-onnx`, `soundfile` + Kokoro model files (`pip install kokoro-onnx soundfile`; skip `misaki`, it needs spaCy and fails on Python 3.14) | one voice per character | yes |
 | Ollama with `qwen3:8b` (already installed) | AI shot planning; falls back to simple shots | optional |
 | Poppins Bold or `GROWKAZ_FONT` | brand look; else a fallback sans | recommended |
-| `kokoro-onnx`, `misaki[en]`, `soundfile` + model files | alternative narration voice | optional |
-| `faster-whisper` | word-accurate timing; else pause detection | optional |
-| Music MP3 | bed ducked under the voice (credit CC-BY music) | optional |
+| `faster-whisper` | word-synced captions (else timed in proportion to letters) | recommended |
+| (music) | synthesised by `scripts/music_bed.py`, no files or licences | built in |
 | CPU / time | renders at low priority on half the cores, one video at a time; measured on the Dell: about 1.9 s of render per second of video on 6 cores, so a 2 min video renders in about 4 min plus narration and planning | n/a |
 
 Per video you provide: a title and a narration script (blank line between paragraphs). The planner picks sets, moods,
@@ -43,10 +41,18 @@ characters and overlays from the cast in `scripts/engine.py`; shots are cut on s
 H.264, -14 LUFS. 9:16 is a re-layout (edit `W, H` in `scripts/engine.py` and re-place sets/overlays).
 Original characters only: never draw characters from games, films or TV.
 
+## Script format
+Plain lines are the narrator (bm_george), cut into one beat per sentence. `Name: line` gives that character their own
+voice and an on-screen character; `Name [af_bella]: line` picks the voice. Up to 5 characters, 60 lines. Names hint the
+voice gender (otherwise voices alternate). Formats: vertical reel 9:16 (default) or landscape 16:9. Music: calm, suspense
+(heartbeat, riser, sudden drop before the last line) or none. The voice starts 0.5 s into the video.
+
 ## How a job runs
-`script.txt` -> `voice_piper.py` (WAV per paragraph) -> `align.py` (`timing.json`) -> planner
-(`app/cutout_tales/spec_builder.py`, `spec.json`) -> `spec_explainer.py` (QC sheet, then video per part) ->
-`sfx.py` -> concat + `mix.py` -> `final.mp4`. Files live in `<output_dir>/<job_id>/` with `job.json` and `log.txt`.
+`script.txt` -> `script_parser.py` (speakers, voices, characters) -> `voice_cast.py` (Kokoro per line, exact line times,
+`words.json`) -> planner (`spec_builder.py`: deterministic layout and mouth timing, local LLM picks sets/moods/poses/overlays)
+-> `spec_explainer.py` (QC sheet, then video with word-synced captions) -> `sfx.py` + `music_bed.py` -> `mix.py` -> `final.mp4`.
+Files live in `<output_dir>/<job_id>/` with `job.json` and `log.txt`. Measured on the Dell: a 34 s vertical reel with
+four voices, AI planning and music took 85-100 s end to end.
 
 ## Command line (on the Dell; the web section uses the same scripts)
 ```bash

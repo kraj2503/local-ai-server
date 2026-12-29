@@ -236,8 +236,6 @@ def sanitize_shot(raw: Any, shot: dict[str, Any], cast: Cast, layout: Layout) ->
             base["who"] = names.get(str(item.get("who", "")).upper())
             if base["who"] not in {c["who"] for c in chars}:
                 continue
-            if item.get("sub"):
-                base["sub"] = _shorten(item["sub"], 28)
         if kind == "bigword":
             base["size"] = _num(item.get("size"), 84, 50, 100)
         if kind == "icon":
@@ -272,7 +270,7 @@ Characters: {people}. Return ONLY JSON: {{"shots": [{{"i": <shot number>, "set":
 set: one of {list(SETS)}. mood: one of {list(MOODS)} (match the emotion: night for tension, gold for warmth, day for neutral, dusk for sadness).
 poses: {list(POSES)}. expressions: {list(EXPRS)}. Use poses/expressions to show how each on-screen character feels at that moment.
 overlays (0-3 per shot; positions are automatic, give only these fields): kind one of [{kinds}].
- tag {{"k":"tag","t":0.3,"text":"NAME","who":"NAME","sub":"role"}}  label for a character when introduced;
+ tag {{"k":"tag","t":0.3,"text":"NAME","who":"NAME"}}  label for a character when introduced (name only, never invent a role);
  stamp {{"k":"stamp","t":seconds,"text":"ACCUSED"}}  short dramatic stamp at a key beat;
  bigword {{"k":"bigword","t":seconds,"text":"$1,000"}}  one key word or number;
  icon {{"k":"icon","t":seconds,"kind": one of {list(ICONS)}}}.
