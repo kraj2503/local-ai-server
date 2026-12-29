@@ -36,7 +36,7 @@ Settings (env / `.env`, all optional): `CUTOUT_TALES_OUTPUT_DIR` (default `/home
 | `kokoro-onnx`, `misaki[en]`, `soundfile` + model files | alternative narration voice | optional |
 | `faster-whisper` | word-accurate timing; else pause detection | optional |
 | Music MP3 | bed ducked under the voice (credit CC-BY music) | optional |
-| CPU / time | renders at low priority on half the cores, one video at a time; about 10-25 min per 2 min of video | n/a |
+| CPU / time | renders at low priority on half the cores, one video at a time; measured on the Dell: about 1.9 s of render per second of video on 6 cores, so a 2 min video renders in about 4 min plus narration and planning | n/a |
 
 Per video you provide: a title and a narration script (blank line between paragraphs). The planner picks sets, moods,
 characters and overlays from the cast in `scripts/engine.py`; shots are cut on sentences. Output: 1920x1080, 30 fps,
