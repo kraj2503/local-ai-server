@@ -4,14 +4,13 @@ A self-hosted personal AI server with a FastAPI backend, browser UI/PWA, local m
 
 Repository: https://github.com/kraj2503/local-ai-server
 
-> Active development. This overview reflects the project state known on 2026-12-28. Experimental Blender Story Studio scripts and assets in `~/homeai-story-studio` are not yet confirmed to be committed in this repository.
+> Active development. Updated 2026-12-29. Experimental Blender Story Studio scripts and assets in `~/homeai-story-studio` are not yet confirmed to be committed in this repository.
 
 ## Capabilities
 
 - Local AI chat through a provider abstraction (Ollama in the documented Dell deployment).
 - Persistent conversations and memory workflows.
-- Job Assistant: career profile, public-source job discovery, deduplication, matching/scoring, discovery runs, and execution state.
-- Resume Manager.
+- Job Assistant: career profile, discovery (search, public feeds, company ATS boards incl. Indian companies, funding watch), matching/scoring, tailored one-page resumes (PDF and DOCX) and a four-times-daily report email with a resume ZIP.
 - Smart-home device discovery and control integrations (Tuya work remains ongoing).
 - Story Studio: story/package generation, episode/run persistence, narration, image generation, and animatic workflows.
 - Browser-based UI/PWA.
@@ -58,12 +57,11 @@ The backend creates story packages and animatics. The longer-term direction is a
 
 The current still-image animatic path (FFmpeg pan/zoom/fades) is a prototype, not the intended final character-animation system. See [Story Studio project notes](docs/STORY_STUDIO_PROJECT_NOTES.md).
 
-## Related documentation
+## Documentation
 
+- [Project reference: architecture, operations, job pipeline, resumes, settings, open items](docs/PROJECT.md)
+- [Next steps for a fresh session](docs/HANDOFF_next_steps_2026-12-29.md)
 - [Story Studio project notes and engineering handoff](docs/STORY_STUDIO_PROJECT_NOTES.md)
-- [Job Discovery — consolidated](README_HomeAI_Job_Discovery_Consolidated.md)
-- [Job Discovery — corrections](README_HomeAI_Job_Discovery_Corrections.md)
-- [Resume Manager](README_RESUME_MANAGER.md)
 
 ## Security and Git hygiene
 
