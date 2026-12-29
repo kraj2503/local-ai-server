@@ -13,7 +13,7 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
     """
     preferences = profile.preferences
     titles = list(dict.fromkeys(
-        item.strip() for item in (preferences.preferred_titles or [])[:3]
+        item.strip() for item in (preferences.preferred_titles or [])[:5]
         if isinstance(item, str) and item.strip()
     ))
     if not titles and profile.professional_headline:
@@ -44,6 +44,17 @@ def build_job_search_queries(profile: CareerProfileData) -> list[str]:
     if len(titles) > 1:
         role_expression = " OR ".join(f'"{title}"' for title in titles[:3])
         add(f'({role_expression}) jobs worldwide remote hiring')
+
+    # India-first searches: every preferred role in each preferred city, plus Indian
+    # job boards and employers, which global remote feeds do not cover.
+    cities = [loc.strip() for loc in preferences.preferred_locations if isinstance(loc, str) and loc.strip()]
+    city_expression = " OR ".join(f'"{city}"' for city in cities[:3]) or '"Bengaluru" OR "Pune"'
+    for title in titles:
+        add(f'"{title}" jobs ({city_expression}) hiring now')
+    for domain in ("instahyre.com", "cutshort.io", "hirist.tech", "foundit.in", "wellfound.com/location/india"):
+        add(f'site:{domain} "{titles[0]}"')
+    add(f'(Razorpay OR Swiggy OR Zomato OR PhonePe OR CRED OR Meesho OR Flipkart OR Postman OR Zoho OR Freshworks) '
+        f'("{titles[0]}" OR "{titles[-1]}") careers openings ({city_expression})')
 
     # Direct public ATS listings across international employers.
     for domain in (

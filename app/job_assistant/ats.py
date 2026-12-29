@@ -172,7 +172,7 @@ async def fetch_public_ats_posting(url: str) -> str | None:
                 raise ATSFetchError(category, type(exc).__name__) from exc
             except httpx.RequestError as exc:
                 raise ATSFetchError("network_error", type(exc).__name__) from exc
-            if len(response.content) > 2 * 1024 * 1024:
+            if len(response.content) > 12 * 1024 * 1024:
                 return None
             data = response.json()
 
@@ -190,6 +190,8 @@ async def fetch_public_ats_posting(url: str) -> str | None:
             return None
 
         company = _company_metadata(data, board_metadata)
+        if not company and provider == "ashby":
+            company = board.replace("-", " ").replace("_", " ").title()
         location = None
         employment = None
         remote = None

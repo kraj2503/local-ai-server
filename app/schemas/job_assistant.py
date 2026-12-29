@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class JobDiscoveryRequest(BaseModel):
-    max_candidates: int = Field(default=100, ge=1, le=100)
+    max_candidates: int = Field(default=150, ge=1, le=200)
     # Backward compatibility with the original PWA/API request contract.
     max_jobs: int | None = Field(default=None, ge=1, le=30)
 

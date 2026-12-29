@@ -45,8 +45,10 @@ def _profile_skill_names(profile: dict[str, Any]) -> set[str]:
 
 
 def _tokens(value: str | None) -> set[str]:
+    from app.job_assistant.role_match import normalize_role_text
+
     return {
-        token for token in normalize_text(value).split()
+        token for token in normalize_role_text(value).split()
         if len(token) > 1 and token not in STOP_WORDS
     }
 

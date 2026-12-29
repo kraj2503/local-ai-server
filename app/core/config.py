@@ -138,7 +138,9 @@ class Settings(BaseSettings):
     job_discovery_remotive_max_jobs: int = Field(default=100, ge=1, le=100)
     job_discovery_public_feeds_enabled: bool = True
     # Maximum unique job pages to fetch per run (separate from HR research pages).
-    job_discovery_max_jobs: int = Field(default=100, ge=1, le=100)
+    job_discovery_ats_boards_enabled: bool = True
+    job_discovery_ats_max_candidates: int = Field(default=80, ge=0, le=150)
+    job_discovery_max_jobs: int = Field(default=150, ge=1, le=200)
     job_discovery_search_concurrency: int = Field(default=4, ge=1, le=8)
     job_discovery_fetch_concurrency: int = Field(default=5, ge=1, le=8)
     job_discovery_llm_enabled: bool = True

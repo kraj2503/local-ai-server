@@ -160,16 +160,13 @@ def _himalayas_listing_url(job: dict[str, Any]) -> str | None:
 
 
 def _profile_relevant(item: dict[str, Any], titles: list[str], skills: list[str]) -> bool:
+    from app.job_assistant.role_match import title_matches_preferences
+
+    if title_matches_preferences(str(item.get("title") or ""), titles):
+        return True
     text = f"{item.get('title') or ''} {item.get('snippet') or ''}".casefold()
-    generic = {"engineer", "developer", "software", "senior", "junior", "lead", "staff", "principal"}
-    for title in titles:
-        tokens = {token for token in re.findall(r"[a-z0-9+#.]+", title.casefold()) if len(token) > 1 and token not in generic}
-        if tokens and len(tokens & set(re.findall(r"[a-z0-9+#.]+", text))) / len(tokens) >= 0.5:
-            return True
     skill_hits = sum(1 for skill in skills if skill.casefold() in text)
     return skill_hits >= 2
-
-
 
 
 def _normalize_jobicy_job(job: dict[str, Any]) -> dict[str, Any] | None:

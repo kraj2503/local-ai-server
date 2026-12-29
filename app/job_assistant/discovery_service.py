@@ -18,6 +18,7 @@ from app.core.config import Settings, get_settings
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
 from app.db.models.job_research import CompanySource, JobFeedSyncState, JobSourceBlocklist, JobSourceHealth, RecruiterContact
+from app.job_assistant.ats_boards import board_from_url, fetch_ats_board_candidates
 from app.job_assistant.ats import ATSFetchError, ats_api_hostname, fetch_public_ats_posting, looks_like_search_or_category_url
 from app.job_assistant.extraction import detect_expired_marker, extract_job_fields, normalize_company_name
 from app.job_assistant.discovery_history import classify_discovery_status
@@ -892,14 +893,14 @@ class JobDiscoveryService:
         await self.session.flush()
 
     async def run(
-        self, *, max_candidates: int = 100, max_jobs: int | None = None,
+        self, *, max_candidates: int = 150, max_jobs: int | None = None,
         trigger: str = "manual",
     ) -> JobDiscoveryRun:
         # max_jobs remains as a compatibility alias for older clients/tasks.
         if max_jobs is not None:
             max_candidates = max_jobs
-        if not 1 <= max_candidates <= 100:
-            raise ValueError("max_candidates must be between 1 and 100.")
+        if not 1 <= max_candidates <= 200:
+            raise ValueError("max_candidates must be between 1 and 200.")
 
         self._failed_domains.clear()
         self._domain_locks.clear()
@@ -999,9 +1000,28 @@ class JobDiscoveryService:
                         provider, provider_intervals[provider],
                     )
             await self.session.commit()
+
+            ats_candidates: list[dict[str, Any]] = []
+            if self.settings.job_discovery_ats_boards_enabled and self.settings.job_discovery_ats_max_candidates > 0:
+                try:
+                    known_rows = (await self.session.execute(select(JobListing.canonical_url))).scalars().all()
+                    known_boards = {b for b in (board_from_url(u) for u in known_rows) if b}
+                    ats_candidates, ats_errors, boards_scanned = await fetch_ats_board_candidates(
+                        preferred_titles=list(profile.preferences.preferred_titles or [profile.professional_headline or "software engineer"]),
+                        preferred_locations=list(profile.preferences.preferred_locations or []),
+                        extra_boards=known_boards,
+                        known_urls=set(known_rows),
+                        blocked_domains=self._blocked_domains,
+                        max_candidates=self.settings.job_discovery_ats_max_candidates,
+                    )
+                    errors.extend(ats_errors[:5])
+                    searched_count += boards_scanned
+                except Exception:
+                    logger.exception("ATS board sweep failed")
+                    errors.append("ATS board sweep failed; see server logs.")
             # Fetch a small number of supported aggregator listing pages first, expand
             # them into individual vacancy URLs, then send only detail pages to extraction.
-            ordered_candidates = funded_job_results + feed_candidates + candidates
+            ordered_candidates = funded_job_results + feed_candidates + ats_candidates + candidates
             unique_candidates: dict[str, dict[str, Any]] = {}
             for item in ordered_candidates:
                 raw_url = item.get("url")
@@ -1032,7 +1052,7 @@ class JobDiscoveryService:
                 max_candidates=max_candidates,
             )
 
-            ordered_job_candidates = funded_job_results + feed_candidates + expanded_candidates + direct_candidates
+            ordered_job_candidates = funded_job_results + feed_candidates + ats_candidates + expanded_candidates + direct_candidates
             unique_job_candidates: dict[str, dict[str, Any]] = {}
             for item in ordered_job_candidates:
                 raw_url = item.get("url")
