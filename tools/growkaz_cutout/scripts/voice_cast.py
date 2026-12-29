@@ -36,11 +36,15 @@ except Exception as e:  # noqa: BLE001
     print('faster-whisper unavailable, word times will be proportional:', e); whisper = None
 
 
-def word_times(wav, text, dur):
-    sw = text.split()
+def word_times(x, text, dur):
+    sw = text.split(); rw = []
     if whisper:
-        segs, _ = whisper.transcribe(wav, word_timestamps=True, language='en')
-        rw = [w for s in segs for w in s.words]
+        try:  # pass 16 kHz samples directly (avoids PyAV file decoding)
+            x16 = np.interp(np.linspace(0, len(x) - 1, int(len(x) * 16000 / SR)), np.arange(len(x)), x).astype(np.float32)
+            segs, _ = whisper.transcribe(x16, word_timestamps=True, language='en')
+            rw = [w for s in segs for w in s.words]
+        except Exception as e:  # noqa: BLE001
+            print('whisper failed, proportional word times:', e)
         if rw:
             out = []
             for i, w in enumerate(sw):
@@ -56,21 +60,19 @@ def word_times(wav, text, dur):
 
 track = [np.zeros(int(story.get('lead_in', 0.3) * SR), np.float32)]; t = story.get('lead_in', 0.3)
 timing, words = [], []
-tmp = os.path.join(a.out, '_line.wav')
 for i, ln in enumerate(story['lines']):
     c = story['cast'][ln['who']]
     x, sr = k.create(ln['text'], voice=c['voice'], speed=c.get('speed', 1.0) * ln.get('speed', 1.0), lang='en-us')
     assert sr == SR
     x = trim(np.asarray(x, np.float32)); rms = float(np.sqrt(np.mean(x ** 2))) or 1e-6
     x = np.clip(x * (0.085 / rms) * c.get('gain', 1.0), -0.97, 0.97)
-    sf.write(tmp, x, SR); dur = len(x) / SR
-    for w, w0, w1 in word_times(tmp, ln['text'], dur): words.append(dict(w=w, t0=round(t + w0, 3), t1=round(t + w1, 3), line=i, who=ln['who']))
+    dur = len(x) / SR
+    for w, w0, w1 in word_times(x, ln['text'], dur): words.append(dict(w=w, t0=round(t + w0, 3), t1=round(t + w1, 3), line=i, who=ln['who']))
     gap = ln.get('gap', 0.3)
     timing.append(dict(t0=round(t, 3), t1=round(t + dur + gap, 3), text=ln['text'], who=ln['who'], speech_end=round(t + dur, 3)))
     track += [x, np.zeros(int(gap * SR), np.float32)]; t += dur + gap
     print(f'{i:2d} {ln["who"]:6s} {t - dur - gap:6.2f}-{t - gap:6.2f}  {ln["text"][:60]}')
 tail = story.get('tail', 1.5); track.append(np.zeros(int(tail * SR), np.float32)); timing[-1]['t1'] = round(t + tail, 3)
-os.remove(tmp)
 sf.write(os.path.join(a.out, 'voice.wav'), np.concatenate(track), SR)
 json.dump([timing], open(os.path.join(a.out, 'timing.json'), 'w'), indent=1, ensure_ascii=False)
 json.dump(words, open(os.path.join(a.out, 'words.json'), 'w'), indent=1, ensure_ascii=False)
