@@ -1,0 +1,12 @@
+# Core renderer (required)
+pycairo>=1.26
+numpy
+pillow
+
+# Optional: local narration (scripts/voice.py)
+# kokoro-onnx
+# misaki[en]
+# soundfile
+
+# Optional: word-accurate timing (scripts/align.py); falls back to pause detection
+# faster-whisper

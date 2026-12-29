@@ -47,3 +47,6 @@ __pycache__/
 # Generated Story Studio output
 story-studio-output/
 story_studio_output/
+
+# GrowKaz cutout pipeline outputs
+/tools/growkaz_cutout/out/
