@@ -108,6 +108,14 @@
         </button>
 
         <button
+          class="nav-button"
+          data-view="cutout-tales"
+          type="button"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/></svg> Cutout Tales
+        </button>
+
+        <button
           id="logoutButton"
           class="text-button nav-logout"
           type="button"
@@ -772,6 +780,46 @@
           </span>
           <span id="lastUpdated"></span>
         </footer>
+      </section>
+
+      <!-- Cutout Tales -->
+      <section id="cutoutTalesView" class="hidden">
+        <header class="welcome">
+          <div>
+            <div class="eyebrow">HOME AI · VIDEO GENERATOR</div>
+            <h1>Cutout Tales</h1>
+            <p class="muted">Turn a narration script into a flat-vector cutout explainer video. Everything is generated on this server.</p>
+          </div>
+          <span id="cutoutStatus" class="muted small" role="status">Not loaded</span>
+        </header>
+
+        <div id="cutoutProblems" class="panel cutout-problems hidden" role="alert"></div>
+
+        <div class="cutout-layout">
+          <form id="cutoutForm" class="panel cutout-form">
+            <div class="eyebrow">NEW VIDEO</div>
+            <label for="cutoutTitle">Title</label>
+            <input id="cutoutTitle" maxlength="120" required placeholder="e.g. What if you were born as a king?">
+            <label for="cutoutScript">Narration script</label>
+            <textarea id="cutoutScript" rows="12" minlength="20" maxlength="20000" required placeholder="Write the narration. Leave a blank line between paragraphs. Each sentence becomes a beat of the video."></textarea>
+            <div class="cutout-count muted tiny"><span id="cutoutScriptCount">0</span> characters · about <span id="cutoutScriptMinutes">0</span> min of video</div>
+            <div class="cutout-options">
+              <label class="cutout-check"><input id="cutoutUseLlm" type="checkbox" checked> Plan shots with the local AI model</label>
+              <label class="cutout-check"><input id="cutoutUseMusic" type="checkbox"> Add music bed (if configured)</label>
+              <label for="cutoutSpeed">Narration speed <span id="cutoutSpeedValue">1.0×</span></label>
+              <input id="cutoutSpeed" type="range" min="0.7" max="1.4" step="0.05" value="1">
+            </div>
+            <div class="story-form-actions">
+              <button id="cutoutSubmit" class="primary-button" type="submit">Generate video</button>
+            </div>
+            <p class="muted tiny">Renders in the background, one video at a time, at low priority. A 2-minute video takes roughly 10–25 minutes.</p>
+          </form>
+
+          <section class="panel cutout-jobs">
+            <div class="cutout-jobs-heading"><div class="eyebrow">VIDEOS</div><button id="cutoutRefresh" class="text-button" type="button">↻ Refresh</button></div>
+            <div id="cutoutJobs" class="cutout-job-list"><div class="empty-state">No videos yet.</div></div>
+          </section>
+        </div>
       </section>
     </section>
 

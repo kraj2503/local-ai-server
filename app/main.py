@@ -21,6 +21,7 @@ from app.api.routes import smart_home
 from app.api.routes import resume_manager
 from app.api.routes import story_studio
 from app.api.routes import story_studio_animatic
+from app.api.routes import cutout_tales
 from app.job_assistant.scheduling import ensure_default_discovery_schedule
 from app.services.resume_manager_worker import ResumeManagerWorker
 
@@ -116,6 +117,7 @@ app.include_router(smart_home.router)
 app.include_router(resume_manager.router)
 app.include_router(story_studio.router)
 app.include_router(story_studio_animatic.router)
+app.include_router(cutout_tales.router)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_DIR.mkdir(parents=True, exist_ok=True)

@@ -70,6 +70,18 @@ class Settings(BaseSettings):
     story_studio_image_sampler: str = "euler_a"
     story_studio_default_visual_style: str = "cinematic stylized 3D animation"
 
+    # Cutout Tales (GrowKaz-style cutout explainers). Runs on this host via tools/growkaz_cutout.
+    cutout_tales_tool_dir: Path = Path(__file__).resolve().parents[2] / "tools" / "growkaz_cutout"
+    cutout_tales_python: Path | None = None  # default: <tool_dir>/.venv/bin/python
+    cutout_tales_output_dir: Path = Path("/home/raj/homeai-cutout-tales/jobs")
+    cutout_tales_voice_engine: str = Field(default="piper", pattern="^(piper|kokoro)$")
+    cutout_tales_kokoro_dir: Path | None = None
+    cutout_tales_kokoro_voice: str = "am_michael"
+    cutout_tales_music_path: Path | None = None  # optional royalty-free bed, ducked under the voice
+    cutout_tales_llm_model: str = "qwen3:8b"
+    cutout_tales_max_script_chars: int = Field(default=6000, ge=200, le=20000)
+    cutout_tales_stage_timeout_seconds: int = Field(default=3600, ge=60, le=14400)
+
     # Private resume artefacts; never place these under the public web directory.
     resume_storage_dir: Path = Path("data/private/resumes")
     resume_latex_engine: str = "lualatex"

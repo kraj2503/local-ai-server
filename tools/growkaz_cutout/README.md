@@ -1,36 +1,54 @@
-# GrowKaz Cutout Tales pipeline
+# GrowKaz Cutout Tales pipeline (runs on the Dell)
 
 Standalone video pipeline (separate from the Home AI app): narrated "What if you were born as..."
 storybook explainers in flat-vector cutout/puppet animation. Everything is drawn in code
 (Python + pycairo), piped to ffmpeg. No image assets, no GPU. Origin: `roblox-reels` plugin
 skill `growkaz-cutout-tales` v1.1.0 (see LICENSE.txt). Original characters only.
 
-## Setup (macOS)
+## Where it runs
+On the Dell ("chip"), driven by Home AI's **Cutout Tales** section (`app/cutout_tales/`,
+`/pwa/cutout-tales/*`). All generation happens there; nothing is rendered on the Mac. The Mac is only for
+editing code.
+
+## Setup on the Dell (once)
 ```bash
-brew install cairo pkgconf ffmpeg
-cd tools/growkaz_cutout
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python run.py doctor
+cd /home/raj/Desktop/local-ai-server/tools/growkaz_cutout
+./setup_dell.sh        # sudo apt: libcairo2-dev pkg-config python3-dev ffmpeg (+ Poppins if packaged); venv; pip; doctor
 ```
+Then restart the service so the new routes load:
+`sudo systemctl restart local-ai-server && journalctl -u local-ai-server -n 20 --no-pager`
+
+Settings (env / `.env`, all optional): `CUTOUT_TALES_OUTPUT_DIR` (default `/home/raj/homeai-cutout-tales/jobs`),
+`CUTOUT_TALES_VOICE_ENGINE` (`piper` default, reuses the Story Studio Piper voice; or `kokoro` with
+`CUTOUT_TALES_KOKORO_DIR`), `CUTOUT_TALES_LLM_MODEL` (default `qwen3:8b` via local Ollama),
+`CUTOUT_TALES_MUSIC_PATH` (royalty-free MP3 bed), `CUTOUT_TALES_PYTHON`.
 
 ## Requirements
 | Need | For | Required |
 |---|---|---|
-| Python 3.9+ | everything | yes |
+| Python 3.9+ and a venv in `tools/growkaz_cutout/.venv` | everything | yes |
 | `pycairo`, `numpy`, `pillow` | frame drawing, SFX synth | yes |
-| `ffmpeg` on PATH | encode, mix, loudness | yes |
-| cairo + pkgconf (brew) | building pycairo | yes on macOS |
-| Poppins Bold (`~/.fonts`) or `GROWKAZ_FONT` | brand look; falls back to a system sans | recommended |
-| `kokoro-onnx`, `misaki[en]`, `soundfile` + Kokoro model files | local offline narration (`voice`) | optional (or bring your own voiceover, one WAV per paragraph) |
-| `faster-whisper` | word-accurate timing (`align`); otherwise pause detection | optional |
-| Music bed MP3 | ducked under voice (`mix`); credit CC-BY music | optional |
-| CPU cores | `GROWKAZ_JOBS` render processes; ~30 s per 30 s 1080p on 8 cores | n/a |
+| `libcairo2-dev`, `pkg-config`, `python3-dev` (apt) | building pycairo | yes (needs sudo once) |
+| `ffmpeg` / `ffprobe` | encode, mix, loudness, concat | yes |
+| Piper + voice model (already installed for Story Studio) | narration | yes, unless using Kokoro |
+| Ollama with `qwen3:8b` (already installed) | AI shot planning; falls back to simple shots | optional |
+| Poppins Bold or `GROWKAZ_FONT` | brand look; else a fallback sans | recommended |
+| `kokoro-onnx`, `misaki[en]`, `soundfile` + model files | alternative narration voice | optional |
+| `faster-whisper` | word-accurate timing; else pause detection | optional |
+| Music MP3 | bed ducked under the voice (credit CC-BY music) | optional |
+| CPU / time | renders at low priority on half the cores, one video at a time; about 10-25 min per 2 min of video | n/a |
 
-Inputs you provide per video: character concept, setting, length, aspect ratio, narration script
-(plain text, one paragraph per voice part). Default output 1920x1080, 30 fps, H.264, -14 LUFS.
-9:16 is a re-layout (edit `W, H` in `scripts/engine.py` and re-place sets/overlays).
+Per video you provide: a title and a narration script (blank line between paragraphs). The planner picks sets, moods,
+characters and overlays from the cast in `scripts/engine.py`; shots are cut on sentences. Output: 1920x1080, 30 fps,
+H.264, -14 LUFS. 9:16 is a re-layout (edit `W, H` in `scripts/engine.py` and re-place sets/overlays).
+Original characters only: never draw characters from games, films or TV.
 
-## Usage
+## How a job runs
+`script.txt` -> `voice_piper.py` (WAV per paragraph) -> `align.py` (`timing.json`) -> planner
+(`app/cutout_tales/spec_builder.py`, `spec.json`) -> `spec_explainer.py` (QC sheet, then video per part) ->
+`sfx.py` -> concat + `mix.py` -> `final.mp4`. Files live in `<output_dir>/<job_id>/` with `job.json` and `log.txt`.
+
+## Command line (on the Dell; the web section uses the same scripts)
 ```bash
 python run.py demo qc                 # contact sheet out/wqc.jpg (look at it first)
 python run.py demo full [music.mp3]   # 30 s western with SFX

@@ -37,6 +37,7 @@ invent); say "ATS-readability checks passed", never "passes all ATS".
 | `app/job_assistant/` | discovery, sources, ATS boards, extraction, matching, role matching, reporting, resume bundle, chat tools |
 | `app/services/` | resume generation (LaTeX, DOCX), resume worker, profile parser, chat service |
 | `app/db/models/`, `migrations/` | SQLAlchemy models; Alembic (single head `7a1c3e5d9b20`) |
+| `app/cutout_tales/`, `tools/growkaz_cutout/` | Cutout Tales: script-to-video generator (section in the PWA, `/pwa/cutout-tales/*`). Jobs and files live on disk under `CUTOUT_TALES_OUTPUT_DIR`, no DB. Renderer is a standalone Python+pycairo tool with its own venv; setup in its README (`setup_dell.sh`, needs sudo apt once) |
 | `web/` | PWA: `index.html`, `app.js`, `styles.css`, `sw.js` (bump `CACHE_NAME` when `web/*` changes) |
 | `scripts/` | one-off tools, e.g. `deactivate_junk_listings.py` |
 | `tests/` | pytest suite |
@@ -134,7 +135,7 @@ node --check web/app.js
 .venv/bin/python -m compileall -q app
 .venv/bin/python -m pytest -q tests/test_job_chat_tools.py tests/test_resume_worker_auto.py tests/test_resume_manager.py \
   tests/test_resume_bundle.py tests/test_job_report_pipeline.py tests/test_job_discovery_history.py \
-  tests/test_job_coverage.py tests/test_job_assistant_extraction.py
+  tests/test_job_coverage.py tests/test_job_assistant_extraction.py tests/test_cutout_tales.py
 .venv/bin/python -m pytest -q tests -k "job or match or source or sched or query or ats or feed or coverage or resume"
 ```
 

@@ -1,0 +1,112 @@
+"""Render a narrated cutout explainer from a JSON shot spec (no hand-written Python per video).
+
+    SPEC=spec.json TIMING=timing.json python3 spec_explainer.py PART [qc|full]
+
+spec.json (made by the Home AI planner, or by hand):
+  {"parts": [ {"shots": [ {"s": [i0, i1],            # sentence index range inside this part (timing.json)
+                           "set": "apt|night|office|street|stage|dinner|plain|roof",
+                           "mood": "dusk|night|day|gold",
+                           "chars": [ {"n": "you", "x": 960, "s": 1.3, "pose": "idle", "expr": "happy", "flip": false,
+                                       "talk": [[0.2, 2.0]], "g": [[2.0, "point"]], "e": [[1.0, "worried"]]} ],
+                           "overlays": [ {"k": "tag", "t": 0.4, "x": 400, "y": 300, "title": "X", "sub": "y"},
+                                         {"k": "stamp", "t": 1, "x": 1400, "y": 300, "text": "SAVED"},
+                                         {"k": "bigword", "t": 1, "x": 960, "y": 300, "text": "FAIRNESS", "size": 90},
+                                         {"k": "caption", "t": 0.4, "t1": 3, "text": "...", "y": 150},
+                                         {"k": "icon", "t": 1, "x": 400, "y": 500, "kind": "money", "s": 1.0},
+                                         {"k": "speech", "c": 0, "t": 0.2, "t1": 2.5, "text": "...", "think": false},
+                                         {"k": "qlist", "t": 0.2, "x": 650, "y": 470, "title": "T",
+                                          "items": [[0.3, "item", "check|q|x|null"]]},
+                                         {"k": "flow", "t": 0.3, "t1": 2.0, "a": "from", "b": "to"} ] } ] } ]}
+
+Overlay names are module globals on purpose: scripts/sfx.py patches them to place sound effects from this module.
+Unknown values fall back to safe defaults rather than crashing the render.
+"""
+import json, os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, '..', 'examples'))
+from engine import *
+from money_explainer import Shot, C, speech, qlist, flow, render, SETS
+
+TIM = json.load(open(os.environ.get('TIMING', 'timing.json')))
+SPEC = json.load(open(os.environ.get('SPEC', 'spec.json')))
+ICONS = {'money', 'bag', 'house', 'heart', 'shield', 'clock', 'trophy', 'scale', 'question', 'bill', 'warning', 'phone', 'briefcase', 'gear', 'book', 'lock', 'handshake'}
+
+
+def _num(v, d, lo=None, hi=None):
+    try: v = float(v)
+    except (TypeError, ValueError): v = d
+    if lo is not None: v = max(lo, v)
+    if hi is not None: v = min(hi, v)
+    return v
+
+
+def _char(d):
+    n = d.get('n') if d.get('n') in CAST else 'you'
+    pose = d.get('pose') if d.get('pose') in POSES else 'idle'
+    expr = d.get('expr') if d.get('expr') in EXPR else 'neutral'
+    g = [(_num(t, 0), p) for t, p in d.get('g', []) if p in POSES]
+    e = [(_num(t, 0), x) for t, x in d.get('e', []) if x in EXPR]
+    talk = [(_num(a, 0), _num(b, 0)) for a, b in d.get('talk', [])]
+    return C(n, _num(d.get('x'), 960, 160, W - 160), _num(d.get('s'), 1.25, 0.8, 1.6), pose, expr, bool(d.get('flip')), g, e, talk)
+
+
+def _overlay(o, chars):
+    """Return a function (c, lt) drawing one overlay, or None if the item is unusable."""
+    k = o.get('k'); t = _num(o.get('t'), 0, 0)
+    x, y = _num(o.get('x'), 960, 120, W - 120), _num(o.get('y'), 300, 100, H - 100)
+    txt = str(o.get('text') or o.get('title') or '')[:90]
+    if k == 'tag' and txt:
+        sub = str(o.get('sub') or '')[:40] or None
+        return lambda c, lt: tag(c, lt, t, x, y, txt, sub)
+    if k == 'stamp' and txt:
+        return lambda c, lt: stamp(c, lt, t, x, y, txt, size=_num(o.get('size'), 34, 22, 44))
+    if k == 'bigword' and txt:
+        return lambda c, lt: bigword(c, lt, t, x, y, txt, _num(o.get('size'), 84, 40, 110))
+    if k == 'caption' and txt:
+        t1 = _num(o.get('t1'), t + 3, t + 0.5)
+        return lambda c, lt: caption(c, lt, t, t1, txt, y=_num(o.get('y'), 150, 100, H - 100))
+    if k == 'icon' and o.get('kind') in ICONS:
+        kind, sc = o['kind'], _num(o.get('s'), 1.0, 0.5, 2.2)
+        return lambda c, lt: icon(c, lt, t, x, y, kind, sc)
+    if k == 'speech' and txt and chars:
+        ch = chars[min(int(_num(o.get('c'), 0, 0)), len(chars) - 1)]
+        t1 = _num(o.get('t1'), t + 3, t + 0.8); think = bool(o.get('think'))
+        return lambda c, lt: speech(c, lt, ch, t, t1, txt, think=think)
+    if k == 'qlist' and o.get('items'):
+        items = [(_num(i[0], 0), str(i[1])[:60], i[2] if len(i) > 2 and i[2] in ('check', 'q', 'x') else None) for i in o['items'][:5]]
+        title = str(o.get('title') or '')[:40]
+        return lambda c, lt: qlist(c, lt, x, y, title, items, w=_num(o.get('w'), 760, 500, 1000), t0=t)
+    if k == 'flow' and o.get('a') and o.get('b'):
+        t1 = _num(o.get('t1'), t + 1.7, t + 0.5); a, b = str(o['a'])[:70], str(o['b'])[:70]
+        return lambda c, lt: flow(c, lt, t, t1, a, b)
+    return None
+
+
+def build_part(pi):
+    shots = []
+    for sd in SPEC['parts'][pi]['shots']:
+        i0, i1 = (int(v) for v in sd['s']); n = len(TIM[pi])
+        i0 = min(max(i0, 0), n - 1); i1 = min(max(i1, i0), n - 1)
+        chars = [_char(d) for d in sd.get('chars', [])[:4]]
+        fns = [f for f in (_overlay(o, chars) for o in sd.get('overlays', [])[:6]) if f]
+        def ov(c, lt, fns=fns):
+            for f in fns: f(c, lt)
+        bg = sd.get('set') if sd.get('set') in SETS else 'plain'
+        mood = sd.get('mood') if sd.get('mood') in MOODS else 'dusk'
+        args = {'mood': mood} if bg in ('apt', 'office', 'street', 'dinner', 'roof') else {}
+        shots.append(Shot(pi, i0, i1, bg, chars, ov, bgargs=args))
+    return shots
+
+
+for _n in range(1, len(TIM) + 1):  # part1(), part2(), ... as sfx.py expects
+    globals()[f'part{_n}'] = (lambda pi=_n - 1: build_part(pi))
+
+if __name__ == '__main__':
+    part = int(sys.argv[1]); mode = sys.argv[2] if len(sys.argv) > 2 else 'full'
+    shots = build_part(part - 1); dur = TIM[part - 1][-1]['t1']
+    if mode == 'qc':
+        from render import contact_sheet
+        ts = [s.t0 + (s.t1 - s.t0) * 0.75 for s in shots]
+        print(contact_sheet(render(shots, dur, None, ts), f'qc{part}.jpg', cols=4, width=480))
+    else:
+        render(shots, dur, f'part{part}_video.mp4')
