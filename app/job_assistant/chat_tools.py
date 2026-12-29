@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, select
 
+from app.core.config import get_settings
 from app.db.models.career_profile import CareerProfile
 from app.db.models.job_discovery_report import JobDiscoveryReportDelivery
 from app.db.models.job_listing import JobDiscoveryRun, JobDiscoveryRunJob, JobListing, JobMatch
@@ -127,7 +129,8 @@ def build_job_tools(session, session_factory):
         if run is None:
             return "No discovery run has happened yet."
         text = (
-            f"Latest run ({run.trigger}, {run.status}) started {run.started_at:%Y-%m-%d %H:%M %Z}: "
+            f"Latest run ({run.trigger}, {run.status}) started "
+            f"{run.started_at.astimezone(ZoneInfo(get_settings().job_discovery_timezone)):%d %b %Y, %I:%M %p %Z}: "
             f"{run.inserted_count} new, {run.updated_count} updated, {run.duplicate_count} duplicates."
         )
         delivery = (await session.execute(
@@ -156,6 +159,14 @@ def build_job_tools(session, session_factory):
         global _discovery_running
         if _discovery_running:
             return "A discovery run started from chat is already in progress."
+        recent = datetime.now(timezone.utc) - timedelta(hours=2)
+        busy = (await session.execute(
+            select(JobDiscoveryRun.id).where(
+                JobDiscoveryRun.status == "running", JobDiscoveryRun.started_at >= recent
+            ).limit(1)
+        )).scalar_one_or_none()
+        if busy is not None:
+            return "A discovery run is already in progress. Ask for the discovery status in a few minutes."
         _discovery_running = True
         task = asyncio.create_task(_discovery_in_background())
         _background_tasks.add(task)

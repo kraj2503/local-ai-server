@@ -2388,6 +2388,28 @@ function scrollChatToBottom() {
   messages.scrollTop = messages.scrollHeight;
 }
 
+// Turns [label](url) and bare http(s) URLs into links. Only same-origin /pwa/
+// paths and http(s) URLs are allowed; everything else stays plain text.
+const CHAT_LINK_PATTERN = /\[([^\]\n]{1,80})\]\((\/pwa\/[^\s)]+|https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+
+function appendLinkedText(parent, text) {
+  let last = 0;
+  for (const match of text.matchAll(CHAT_LINK_PATTERN)) {
+    if (match.index > last) parent.append(text.slice(last, match.index));
+    const href = match[2] || match[3];
+    const link = document.createElement("a");
+    link.href = href;
+    link.textContent = match[1] || href;
+    if (!href.startsWith("/pwa/")) {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+    parent.append(link);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parent.append(text.slice(last));
+}
+
 function renderMessageContent(container, content) {
   container.replaceChildren();
 
@@ -2407,7 +2429,7 @@ function renderMessageContent(container, content) {
     } else {
       const paragraph = document.createElement("p");
 
-      paragraph.textContent = part;
+      appendLinkedText(paragraph, part);
       container.append(paragraph);
     }
   });
