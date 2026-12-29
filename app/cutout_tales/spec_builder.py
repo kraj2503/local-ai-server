@@ -44,6 +44,12 @@ _ICON_WORDS = {
     "gear": ("system", "process", "build", "machine", "tool"),
     "phone": ("phone", "call", "message", "online", "app"),
 }
+_REVEAL_RE = re.compile(r"\b(door|doorway|behind (?:them|her|him|me|you)|footsteps?|stepped (?:in|out|forward)|emerged|appeared|creak\w*|shadow\w*)\b", re.I)
+_TENSION_RE = re.compile(r"\b(midnight|dark|darkness|whisper\w*|secret\w*|silence|silent|shadow\w*|vault|key|creak\w*|alone|trapped|hunted|threat\w*|danger\w*)\b", re.I)
+_STAMPS = (("accus", "ACCUSED"), ("thief", "THE THIEF"), ("stole", "STOLEN"), ("liar", "LIAR"), ("lied", "LIAR"), ("betray", "BETRAYED"),
+           ("trapped", "TRAPPED"), ("caught", "CAUGHT"), ("secret", "SECRET"), ("guilty", "GUILTY"), ("won", "VICTORY"), ("saved", "SAVED"))
+ENDINGS = {"continued": "TO BE CONTINUED", "end": "THE END"}
+SHOT_KINDS = ("wide", "closeup", "reveal")
 _SET_CYCLE = ("apt", "street", "office", "roof", "dinner", "night", "stage")
 _MOOD_CYCLE = ("dusk", "day", "gold", "night")
 _POSE_CYCLE = ("present", "point", "hold", "hips")
@@ -59,6 +65,10 @@ class Layout:
         self.xs = {1: [960], 2: [825, 1095], 3: [520, 960, 1400]} if self.vertical is False else {1: [960], 2: [825, 1095]}
         if self.vertical:
             self.xs[3] = self.xs[2]
+        self.close_scale = 1.5 if self.vertical else 1.6
+        self.reveal_cx = 1120 if self.vertical else 960           # camera centre, so the door at the right edge stays in view
+        self.door_x = 1250 if self.vertical else 1650
+        self.reveal_xs = [900, 1055] if self.vertical else [560, 960]
         self.tag_y = 430 if self.vertical else 300
         self.top_y = 330 if self.vertical else 200
         self.stamp = (960, 820) if self.vertical else (1500, 700)
@@ -166,48 +176,129 @@ def _context(lines: list[dict[str, Any]], groups: list[tuple[int, int]], cast: C
         shots.append({
             "index": idx, "range": (i0, i1), "lines": sub, "t0": t0, "duration": t1 - t0, "present": list(present),
             "text": " ".join(l["text"] for l in sub), "new": [w for w in present if w not in seen],
+            "speakers": speakers, "kind": "wide", "reveal_who": None, "tension": False, "stamp": None,
         })
         seen.update(present)
+    _assign_kinds(shots, cast)
     return shots
 
 
+def _assign_kinds(shots: list[dict[str, Any]], cast: Cast) -> None:
+    """Deterministic cinematography: one reveal at most, close-ups on emotional single-speaker lines, tension and stamps from the words."""
+    revealed = False
+    last_stamp = -9
+    for i, sh in enumerate(shots):
+        nxt = shots[i + 1] if i + 1 < len(shots) else None
+        sh["tension"] = bool(_TENSION_RE.search(sh["text"]))
+        cand = nxt["speakers"][0] if nxt and nxt["speakers"] else None
+        sh["can_reveal"] = bool(cand and not sh["speakers"] and i > 0 and [w for w in sh["present"] if w != cand])
+        sh["reveal_candidate"] = cand if sh["can_reveal"] else None
+        if sh["can_reveal"] and not revealed and _REVEAL_RE.search(sh["text"]):
+            sh["kind"], sh["reveal_who"], sh["tension"], revealed = "reveal", sh["reveal_candidate"], True, True
+        sh["can_closeup"] = len(sh["speakers"]) == 1
+        prev = shots[i - 1] if i else None
+        if sh["kind"] == "wide" and sh["can_closeup"] and not (prev and prev["kind"] == "closeup"):
+            text = sh["text"].rstrip("”\" ")
+            if text.endswith(("?", "!")) or i == len(shots) - 1 or (prev and prev["kind"] == "reveal"):
+                sh["kind"] = "closeup"
+        low = sh["text"].lower()
+        stamp = next((label for key, label in _STAMPS if key in low), None)
+        if stamp and i - last_stamp >= 4 and sh["kind"] != "reveal":
+            sh["stamp"], last_stamp = stamp, i
+
+
 def _chars(shot: dict[str, Any], cast: Cast, layout: Layout, poses: dict[str, str] | None = None, exprs: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    who_list = shot["present"] or [w for w, c in cast.items() if c.get("char")][:1]
+    who_list = list(shot["present"]) or [w for w, c in cast.items() if c.get("char")][:1]
+    kind = shot["kind"]
+    if kind == "closeup":
+        focus = max(who_list, key=lambda w: sum(1 for l in shot["lines"] if l["who"] == w)) if shot["speakers"] else who_list[0]
+        who_list, places, scale = [focus], [(960, False)], layout.close_scale
+    elif kind == "reveal":
+        who_list = [w for w in who_list if w != shot["reveal_who"]][:2]
+        places, scale = [(x, False) for x in layout.reveal_xs[: len(who_list)]], layout.scale
+    else:
+        places, scale = layout.positions(len(who_list)), layout.scale
     out = []
-    for k, (who, (x, flip)) in enumerate(zip(who_list, layout.positions(len(who_list)))):
+    for k, (who, (x, flip)) in enumerate(zip(who_list, places)):
         lines = [l for l in shot["lines"] if l["who"] == who]
         talk = [[round(max(0.05, l["t0"] - shot["t0"] + 0.05), 2), round(max(0.3, l.get("speech_end", l["t1"]) - shot["t0"]), 2)] for l in lines]
         text = lines[0]["text"] if lines else ""
-        expr = (exprs or {}).get(who) or ("think" if text.endswith("?") else "angry" if text.endswith("!") else "neutral")
-        pose = (poses or {}).get(who) or (_POSE_CYCLE[(shot["index"] + k) % len(_POSE_CYCLE)] if lines else "idle")
-        out.append({"n": cast[who]["char"], "who": who, "x": x, "s": layout.scale, "pose": pose, "expr": expr, "flip": flip, "talk": talk})
+        expr = (exprs or {}).get(who) or ("sly" if kind == "closeup" and shot["tension"] and lines else
+                                         "think" if text.endswith("?") else "angry" if text.endswith("!") else "worried" if shot["tension"] else "neutral")
+        pose = (poses or {}).get(who) or (_POSE_CYCLE[(shot["index"] + k) % len(_POSE_CYCLE)] if lines and kind != "closeup" else "hips" if kind == "closeup" and lines else "idle")
+        out.append({"n": cast[who]["char"], "who": who, "x": x, "s": scale, "pose": pose, "expr": expr, "flip": flip, "talk": talk})
     return out
 
 
-def heuristic_shot(shot: dict[str, Any], cast: Cast, layout: Layout) -> dict[str, Any]:
+def _finish(design: dict[str, Any], shot: dict[str, Any], cast: Cast, layout: Layout, ending: str) -> dict[str, Any]:
+    """Shared tail: camera centre, tension, reveal, stamps and the closing card, applied to heuristic and AI-designed shots."""
+    kind, dark = shot["kind"], 0.0
+    if kind == "reveal":
+        design["cx"], dark = layout.reveal_cx, 0.38
+        design["reveal"] = {"n": cast[shot["reveal_who"]]["char"], "x": layout.door_x, "s": layout.scale}
+    else:
+        design["cx"] = 960
+    if shot["tension"]:
+        dark = max(dark, 0.42 if kind == "closeup" else 0.3)
+        if design["mood"] in ("day", "gold"):
+            design["mood"] = "night"
+    if dark:
+        design["dark"] = dark
+    used = {o["k"] for o in design["overlays"]}
+    slots = _Slots(layout, {}, 960)
+    slots.used = {"top", "mid", "side"}  # only the low slot is free for stamps
+    overlays = [o for o in design["overlays"]]
+    final_stamp = ENDINGS.get(ending) if shot.get("last") else None
+    text = final_stamp or shot.get("stamp")
+    if text and "stamp" not in used:
+        placed = slots.place("stamp", {"k": "stamp", "t": round(max(0.6, shot["duration"] * (0.5 if final_stamp else 0.55)), 2), "text": text})
+        if placed:
+            overlays.append(placed)
+    elif final_stamp:  # the closing card always wins over any other stamp in the last shot
+        overlays = [o for o in overlays if o["k"] != "stamp"]
+        overlays.append({"k": "stamp", "t": round(max(0.6, shot["duration"] * 0.5), 2), "text": final_stamp, "x": layout.stamp[0], "y": layout.stamp[1], "size": 40 if layout.vertical else 36})
+    design["overlays"] = overlays
+    return design
+
+
+def heuristic_shot(shot: dict[str, Any], cast: Cast, layout: Layout, ending: str = "none") -> dict[str, Any]:
     idx = shot["index"]
     chars = _chars(shot, cast, layout)
     slots = _Slots(layout, {c["who"]: c["x"] for c in chars}, chars[0]["x"] if chars else 960)
     overlays: list[dict[str, Any]] = []
-    for who in shot["new"][:1]:
-        o = slots.place("tag", {"k": "tag", "t": 0.3, "text": cast[who]["name"].upper(), "who": who})
-        if o:
-            overlays.append(o)
-    icon = _icon_for(shot["text"])
+    if shot["kind"] != "closeup":
+        for who in shot["new"][:1]:
+            if who in {c["who"] for c in chars}:
+                o = slots.place("tag", {"k": "tag", "t": 0.3, "text": cast[who]["name"].upper(), "who": who})
+                if o:
+                    overlays.append(o)
+    icon = _icon_for(shot["text"]) if shot["kind"] == "wide" else None
     if icon:
         o = slots.place("icon", {"k": "icon", "t": 0.9, "kind": icon})
         if o:
             overlays.append(o)
-    return {"set": _SET_CYCLE[(idx // 2) % len(_SET_CYCLE)], "mood": _MOOD_CYCLE[(idx // 2) % len(_MOOD_CYCLE)],
-            "chars": chars, "overlays": overlays}
+    design = {"set": _SET_CYCLE[(idx // 2) % len(_SET_CYCLE)], "mood": _MOOD_CYCLE[(idx // 2) % len(_MOOD_CYCLE)], "chars": chars, "overlays": overlays}
+    return _finish(design, shot, cast, layout, ending)
 
 
-def sanitize_shot(raw: Any, shot: dict[str, Any], cast: Cast, layout: Layout) -> dict[str, Any] | None:
+def sanitize_shot(raw: Any, shot: dict[str, Any], cast: Cast, layout: Layout, ending: str = "none") -> dict[str, Any] | None:
     """Merge one LLM-designed shot over the deterministic geometry. None means unusable (caller uses the heuristic)."""
     if not isinstance(raw, dict):
         return None
     names = {w: w for w in cast}
     names.update({c["name"].upper(): w for w, c in cast.items()})
+    shot = dict(shot)  # the model may change the shot type and tension; the planner's limits still apply
+    want = raw.get("shot")
+    if want == "closeup" and shot["can_closeup"]:
+        shot["kind"] = "closeup"
+    elif want == "wide":
+        shot["kind"] = "wide"
+    elif want == "reveal" and shot.get("can_reveal") and shot["kind"] == "reveal":
+        shot["kind"] = "reveal"   # a reveal needs a door scene the planner already validated, and at most one per video
+    if shot["kind"] == "closeup" and not shot["can_closeup"]:
+        shot["kind"] = "wide"
+    if isinstance(raw.get("tension"), bool):
+        shot["tension"] = raw["tension"] or shot["kind"] == "reveal"
 
     def norm(mapping: Any, allowed: tuple[str, ...]) -> dict[str, str]:
         out: dict[str, str] = {}
@@ -223,7 +314,7 @@ def sanitize_shot(raw: Any, shot: dict[str, Any], cast: Cast, layout: Layout) ->
     slots = _Slots(layout, {c["who"]: c["x"] for c in chars}, chars[0]["x"] if chars else 960)
     overlays: list[dict[str, Any]] = []
     for item in (raw.get("overlays") or [])[: MAX_OVERLAYS + 2]:
-        if not isinstance(item, dict) or item.get("k") not in OVERLAY_KINDS:
+        if not isinstance(item, dict) or item.get("k") not in OVERLAY_KINDS or (shot["kind"] == "closeup" and item["k"] == "tag"):
             continue
         kind = item["k"]
         base: dict[str, Any] = {"k": kind, "t": round(_num(item.get("t"), 0.4, 0.2, max(0.2, duration - 0.9)), 2)}
@@ -251,30 +342,33 @@ def sanitize_shot(raw: Any, shot: dict[str, Any], cast: Cast, layout: Layout) ->
         while any(abs(o["t"] - s) < 0.3 for s in seen) and o["t"] < duration - 0.9:
             o["t"] = round(o["t"] + 0.35, 2)
         seen.append(o["t"])
-    if not overlays:
+    if not overlays and not shot.get("stamp") and not shot.get("last"):
         return None
-    return {"set": raw.get("set") if raw.get("set") in SETS else "plain",
-            "mood": raw.get("mood") if raw.get("mood") in MOODS else "dusk", "chars": chars, "overlays": overlays}
+    design = {"set": raw.get("set") if raw.get("set") in SETS else "plain",
+              "mood": raw.get("mood") if raw.get("mood") in MOODS else "dusk", "chars": chars, "overlays": overlays}
+    return _finish(design, shot, cast, layout, ending)
 
 
 def _prompt(title: str, shots: list[dict[str, Any]], cast: Cast, layout: Layout) -> str:
     people = ", ".join(c["name"] for c in cast.values() if not c.get("narrator")) or "(none; a host narrates)"
     listing = "\n".join(
         f'{s["index"] + 1}. ({s["duration"]:.1f}s) on screen: {", ".join(cast[w]["name"] for w in s["present"]) or "nobody"}. '
+        f'[planner suggests: {s["kind"]}{", tense" if s["tension"] else ""}] '
         + " / ".join(f'{cast[l["who"]]["name"]}: {l["text"]}' if l["who"] in cast else l["text"] for l in s["lines"])
         for s in shots
     )
-    kinds = "tag, stamp, bigword, icon"
     return f"""You art-direct shots for a flat-vector cutout-animation {"vertical reel" if layout.vertical else "video"} titled "{title}".
-Characters: {people}. Return ONLY JSON: {{"shots": [{{"i": <shot number>, "set": ..., "mood": ..., "poses": {{"NAME": pose}}, "expressions": {{"NAME": expression}}, "overlays": [...]}}]}}, one entry per shot.
-set: one of {list(SETS)}. mood: one of {list(MOODS)} (match the emotion: night for tension, gold for warmth, day for neutral, dusk for sadness).
-poses: {list(POSES)}. expressions: {list(EXPRS)}. Use poses/expressions to show how each on-screen character feels at that moment.
-overlays (0-3 per shot; positions are automatic, give only these fields): kind one of [{kinds}].
- tag {{"k":"tag","t":0.3,"text":"NAME","who":"NAME"}}  label for a character when introduced (name only, never invent a role);
- stamp {{"k":"stamp","t":seconds,"text":"ACCUSED"}}  short dramatic stamp at a key beat;
+Characters: {people}. Return ONLY JSON: {{"shots": [{{"i": <shot number>, "set": ..., "mood": ..., "shot": "wide|closeup", "tension": true|false, "poses": {{"NAME": pose}}, "expressions": {{"NAME": expression}}, "overlays": [...]}}]}}, one entry per shot.
+set: one of {list(SETS)}. mood: one of {list(MOODS)} (night for tension, gold for warmth, day for neutral, dusk for sadness).
+shot: "closeup" frames one speaking character large, for an emotional peak or a threat (only valid when exactly one character speaks); otherwise "wide". Do not use closeup twice in a row.
+tension: true darkens the shot, for fear, secrets, danger and the moments before a reveal.
+poses: {list(POSES)}. expressions: {list(EXPRS)}. Use them to show how each on-screen character feels at that moment.
+overlays (0-3 per shot; positions are automatic, give only these fields):
+ tag {{"k":"tag","t":0.3,"text":"NAME","who":"NAME"}}  a character's name when first introduced (never invent a role; not on closeups);
+ stamp {{"k":"stamp","t":seconds,"text":"ACCUSED"}}  a short dramatic stamp at a key beat, at most two in the whole video;
  bigword {{"k":"bigword","t":seconds,"text":"$1,000"}}  one key word or number;
  icon {{"k":"icon","t":seconds,"kind": one of {list(ICONS)}}}.
-Rules: text under 20 characters; at most one stamp per video section; vary sets, moods and overlays across shots; spoken text is shown as captions already, so do not repeat it.
+Rules: text under 20 characters; vary sets, moods and overlays across shots; spoken words are already shown as captions, so do not repeat them.
 Shots:
 {listing}"""
 
@@ -291,7 +385,7 @@ def _extract_json(text: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-async def build_spec(timing: Timing, title: str, cast: Cast, llm: LLMCall | None = None, *, orientation: str = "vertical") -> tuple[dict[str, Any], str]:
+async def build_spec(timing: Timing, title: str, cast: Cast, llm: LLMCall | None = None, *, orientation: str = "vertical", ending: str = "none") -> tuple[dict[str, Any], str]:
     """Return (spec, planner); planner is 'llm', 'mixed' (some shots fell back) or 'heuristic'."""
     layout = Layout(orientation)
     parts: list[dict[str, Any]] = []
@@ -299,6 +393,8 @@ async def build_spec(timing: Timing, title: str, cast: Cast, llm: LLMCall | None
     for lines in timing:
         groups = group_shots(lines)
         shots = _context(lines, groups, cast, layout)
+        if shots:
+            shots[-1]["last"] = True
         designed: dict[int, dict[str, Any]] = {}
         if llm is not None and shots:
             for start in range(0, len(shots), 10):  # small chunks keep a local 8B model reliable
@@ -312,7 +408,7 @@ async def build_spec(timing: Timing, title: str, cast: Cast, llm: LLMCall | None
                         target = next((s for s in chunk if s["index"] + 1 == int(entry.get("i"))), None)
                     except (TypeError, ValueError, AttributeError):
                         continue
-                    cleaned = sanitize_shot(entry, target, cast, layout) if target else None
+                    cleaned = sanitize_shot(entry, target, cast, layout, ending) if target else None
                     if cleaned:
                         designed[target["index"]] = cleaned
         out = []
@@ -320,8 +416,8 @@ async def build_spec(timing: Timing, title: str, cast: Cast, llm: LLMCall | None
             design = designed.get(shot["index"])
             total += 1
             if design is None:
-                design, fallbacks = heuristic_shot(shot, cast, layout), fallbacks + 1
-            out.append({"s": list(shot["range"]), "cx": 960, **design})
+                design, fallbacks = heuristic_shot(shot, cast, layout, ending), fallbacks + 1
+            out.append({"s": list(shot["range"]), **design})
         parts.append({"shots": out})
     planner = "heuristic" if llm is None or fallbacks == total else "llm" if fallbacks == 0 else "mixed"
     spec = {"title": title, "orientation": orientation, "parts": parts,

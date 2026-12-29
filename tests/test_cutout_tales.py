@@ -152,3 +152,45 @@ def test_vault_template_ignores_the_script_and_pins_its_settings(tmp_path):
     assert {s["name"] for s in job["speakers"]} == {"N", "Maya", "Crane", "Leo"}
     with pytest.raises(pipeline.CutoutError):
         pipeline.create_job(settings, "x", "", speed=1.0, use_llm=False, music="none", orientation="vertical", template="nope")
+
+
+def _story_timing():
+    rows = [("N", "Maya had saved a thousand dollars for a year."), ("N", "Then the manager called her into the office."),
+            ("CRANE", "The vault is empty. And your name is on the log."), ("MAYA", "Then why is it signed with my name?"),
+            ("N", "Nobody answered. Behind them, the door creaked open."), ("LEO", "You should have kept quiet, Maya!")]
+    out, t = [], 0.5
+    for who, text in rows:
+        out.append({"t0": t, "t1": t + 2.6, "text": text, "who": who, "speech_end": t + 2.4})
+        t += 2.95
+    return [out]
+
+
+def _story_cast():
+    mk = lambda name, char, narrator=False: {"name": name, "char": char, "voice": "bm_george", "color": (1, 1, 1), "narrator": narrator}
+    return {"N": mk("Narrator", None, True), "MAYA": mk("Maya", "friend2"), "CRANE": mk("Crane", "boss"), "LEO": mk("Leo", "friend1")}
+
+
+def test_planner_uses_closeups_a_single_reveal_tension_and_the_closing_card():
+    import asyncio
+
+    spec, planner = asyncio.run(build_spec(_story_timing(), "The Vault", _story_cast(), None, orientation="vertical", ending="continued"))
+    shots = [s for p in spec["parts"] for s in p["shots"]]
+    assert planner == "heuristic"
+    reveals = [s for s in shots if "reveal" in s]
+    assert len(reveals) <= 1
+    for s in reveals:
+        assert s["cx"] == 1120 and s["dark"] > 0 and all(c["who"] != "LEO" for c in s["chars"])  # the entrant is only a silhouette
+    assert any(c["s"] > 1.3 for s in shots for c in s["chars"]), "expected a close-up"
+    assert all(len(s["chars"]) <= 2 for s in shots)
+    last = shots[-1]
+    assert [o["text"] for o in last["overlays"] if o["k"] == "stamp"] == ["TO BE CONTINUED"]
+
+
+def test_check_script_reports_speakers_length_and_errors():
+    from app.cutout_tales import options
+
+    ok = options.check_script("Maya: Hello there, how are you today.\nCrane: I am fine, thank you very much.\nThe night went on.\nMaya: Goodbye now.", 5000)
+    assert ok["ok"] and ok["lines"] == 4 and {s["name"] for s in ok["speakers"]} >= {"Maya", "Crane"} and ok["estimated_seconds"] > 5
+    assert options.check_script("x" * 30, 10)["ok"] is False
+    opts = options.story_options(5000)
+    assert opts["limits"]["max_speakers"] == 5 and opts["voices"]["female"] and "closeup" not in str(opts["scenes"])

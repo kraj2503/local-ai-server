@@ -1,5 +1,5 @@
 
-const CACHE_NAME = "home-ai-pwa-v7";
+const CACHE_NAME = "home-ai-pwa-v8";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());

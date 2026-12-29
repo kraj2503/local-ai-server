@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import Settings, get_settings
 from app.core.pwa_auth import require_pwa_session, verify_same_origin
-from app.cutout_tales import pipeline
+from app.cutout_tales import options, pipeline
 
 router = APIRouter(
     prefix="/pwa/cutout-tales",
@@ -27,6 +27,11 @@ class JobCreate(BaseModel):
     use_llm: bool = True
     music: Literal["none", "calm", "suspense"] = "calm"
     orientation: Literal["vertical", "landscape"] = "vertical"
+    ending: Literal["none", "continued", "end"] = "none"
+
+
+class ScriptCheck(BaseModel):
+    script: str = Field(max_length=40000)
 
 
 def _job_or_404(settings: Settings, job_id: str) -> dict:
@@ -39,6 +44,17 @@ def _job_or_404(settings: Settings, job_id: str) -> dict:
 @router.get("/status")
 async def status(settings: Settings = Depends(get_settings)):
     return pipeline.readiness(settings)
+
+
+@router.get("/options")
+async def story_options(settings: Settings = Depends(get_settings)):
+    return options.story_options(settings.cutout_tales_max_script_chars)
+
+
+@router.post("/check")
+async def check_script(payload: ScriptCheck, request: Request, settings: Settings = Depends(get_settings)):
+    verify_same_origin(request)
+    return options.check_script(payload.script, settings.cutout_tales_max_script_chars)
 
 
 @router.get("/jobs")
@@ -62,7 +78,7 @@ async def create_job(
     try:
         job = pipeline.create_job(
             settings, payload.title, payload.script,
-            speed=payload.speed, use_llm=payload.use_llm, music=payload.music, orientation=payload.orientation, template=payload.template,
+            speed=payload.speed, use_llm=payload.use_llm, music=payload.music, orientation=payload.orientation, template=payload.template, ending=payload.ending,
         )
     except pipeline.CutoutError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
