@@ -2385,3 +2385,99 @@ input:focus, select:focus, textarea:focus { border-color: var(--teal); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
+
+
+/* --------------------------------------------------
+   Cutout Tales
+-------------------------------------------------- */
+
+.cutout-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 420px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.cutout-form,
+.cutout-jobs {
+  display: grid;
+  gap: 10px;
+  padding: 18px;
+}
+
+.cutout-form textarea {
+  resize: vertical;
+  min-height: 180px;
+}
+
+.cutout-options {
+  display: grid;
+  gap: 8px;
+}
+
+.cutout-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cutout-problems {
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+}
+
+.cutout-jobs-heading,
+.cutout-job-head,
+.cutout-job-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cutout-job-list {
+  display: grid;
+  gap: 12px;
+}
+
+.cutout-job {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel2);
+}
+
+.cutout-job video {
+  width: 100%;
+  border-radius: 10px;
+  background: #000;
+  max-height: 360px;
+}
+
+.cutout-bar {
+  height: 6px;
+  border-radius: 6px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.cutout-bar i {
+  display: block;
+  height: 100%;
+  background: currentColor;
+  transition: width 0.4s;
+}
+
+.cutout-error {
+  color: #d9534f;
+}
+
+@media (max-width: 860px) {
+  .cutout-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

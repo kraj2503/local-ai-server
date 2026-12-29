@@ -378,6 +378,7 @@ function switchView(view) {
   $("jobsView").classList.toggle("hidden", view !== "jobs");
   $("smartHomeView").classList.toggle("hidden", view !== "smart-home");
   $("storyStudioView").classList.toggle("hidden", view !== "story-studio");
+  $("cutoutTalesView").classList.toggle("hidden", view !== "cutout-tales");
 
   document.querySelectorAll(".nav-button").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === view);
@@ -396,6 +397,9 @@ document.querySelectorAll(".nav-button").forEach((button) => {
     }
     if (view === "story-studio") {
       await loadStoryProjects();
+    }
+    if (view === "cutout-tales") {
+      await cutoutOpen();
     }
   });
 });
@@ -3692,3 +3696,173 @@ $("storyGeneratePackageButton").addEventListener("click", async () => {
     attachPanel.append(attachButton);
     $("storyEpisodeEditor").append(attachPanel);
   }
+
+
+// ---------------------------------------------------------------------------
+// Cutout Tales · script to cutout-explainer video, generated on the server
+// ---------------------------------------------------------------------------
+
+let cutoutPollTimer = null;
+let cutoutBusy = false;
+
+function cutoutEl(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function cutoutSetStatus(message, isError = false) {
+  const element = $("cutoutStatus");
+  element.textContent = message;
+  element.classList.toggle("error", isError);
+}
+
+function cutoutUpdateCounts() {
+  const text = $("cutoutScript").value;
+  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  $("cutoutScriptCount").textContent = String(text.length);
+  $("cutoutScriptMinutes").textContent = (words / 150).toFixed(1);
+  $("cutoutSpeedValue").textContent = `${Number($("cutoutSpeed").value).toFixed(2).replace(/0$/, "")}×`;
+}
+
+async function cutoutOpen() {
+  cutoutUpdateCounts();
+  try {
+    const state = await api("/cutout-tales/status");
+    const box = $("cutoutProblems");
+    box.classList.toggle("hidden", state.ready);
+    box.replaceChildren();
+    if (!state.ready) {
+      box.append(cutoutEl("strong", "", "Setup needed on the server"));
+      state.problems.forEach((problem) => box.append(cutoutEl("p", "small", problem)));
+    }
+    $("cutoutSubmit").disabled = !state.ready;
+    cutoutSetStatus(state.ready ? "Ready" : "Setup needed", !state.ready);
+  } catch (error) {
+    cutoutSetStatus(error.message, true);
+  }
+  await cutoutLoadJobs();
+}
+
+function cutoutJobCard(job) {
+  const card = cutoutEl("article", `cutout-job cutout-${job.status}`);
+  const head = cutoutEl("div", "cutout-job-head");
+  head.append(cutoutEl("strong", "", job.title));
+  head.append(cutoutEl("span", "story-status", job.status === "running" ? `${job.stage} · ${job.progress}%` : job.status));
+  card.append(head);
+  const meta = [new Date(job.created_at).toLocaleString()];
+  if (job.duration) meta.push(`${Math.round(job.duration)} s`);
+  meta.push(job.orientation === "landscape" ? "16:9" : "9:16");
+  if (job.speakers && job.speakers.length) meta.push(job.speakers.map((who) => `${who.name} (${who.voice})`).join(", "));
+  if (job.planner) meta.push(job.planner === "hand-crafted" ? "hand-crafted shots" : job.planner === "llm" ? "AI-planned shots" : job.planner === "mixed" ? "AI + simple shots" : "simple shots");
+  card.append(cutoutEl("div", "muted tiny", meta.join(" · ")));
+  if (job.status === "running" || job.status === "queued") {
+    const bar = cutoutEl("div", "cutout-bar");
+    const fill = cutoutEl("i");
+    fill.style.width = `${Math.max(3, job.progress)}%`;
+    bar.append(fill);
+    card.append(bar);
+  }
+  if (job.error) card.append(cutoutEl("p", "small cutout-error", job.error));
+  if (job.has_video) {
+    const video = document.createElement("video");
+    video.controls = true;
+    video.preload = "metadata";
+    video.src = `${API}/cutout-tales/jobs/${job.id}/video`;
+    if (job.has_preview) video.poster = `${API}/cutout-tales/jobs/${job.id}/preview`;
+    card.append(video);
+  }
+  const actions = cutoutEl("div", "cutout-job-actions");
+  if (job.has_video) {
+    const download = cutoutEl("a", "secondary-button", "Download MP4");
+    download.href = `${API}/cutout-tales/jobs/${job.id}/video`;
+    download.setAttribute("download", "");
+    actions.append(download);
+  }
+  if (job.has_preview) {
+    const sheet = cutoutEl("a", "text-button", "Shot sheet");
+    sheet.href = `${API}/cutout-tales/jobs/${job.id}/preview`;
+    sheet.target = "_blank";
+    sheet.rel = "noopener";
+    actions.append(sheet);
+  }
+  if (job.status !== "running" && job.status !== "queued") {
+    const remove = cutoutEl("button", "text-button", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      if (!confirm(`Delete "${job.title}" and its files?`)) return;
+      try {
+        await api(`/cutout-tales/jobs/${job.id}`, { method: "DELETE" });
+        await cutoutLoadJobs();
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+    actions.append(remove);
+  }
+  card.append(actions);
+  return card;
+}
+
+async function cutoutLoadJobs() {
+  clearTimeout(cutoutPollTimer);
+  try {
+    const jobs = await api("/cutout-tales/jobs");
+    const list = $("cutoutJobs");
+    const playing = [...list.querySelectorAll("video")].some((video) => !video.paused);
+    if (!playing) {
+      list.replaceChildren(...(jobs.length ? jobs.map(cutoutJobCard) : [cutoutEl("div", "empty-state", "No videos yet.")]));
+    }
+    const active = jobs.some((job) => job.status === "running" || job.status === "queued");
+    if (active && !$("cutoutTalesView").classList.contains("hidden")) {
+      cutoutPollTimer = setTimeout(cutoutLoadJobs, 5000);
+    }
+  } catch (error) {
+    cutoutSetStatus(error.message, true);
+  }
+}
+
+$("cutoutScript").addEventListener("input", cutoutUpdateCounts);
+$("cutoutSpeed").addEventListener("input", cutoutUpdateCounts);
+$("cutoutRefresh").addEventListener("click", cutoutLoadJobs);
+async function cutoutSubmit(template) {
+  if (cutoutBusy) return;
+  const title = $("cutoutTitle").value.trim();
+  const script = $("cutoutScript").value.trim();
+  if (!template && (!title || script.length < 20)) {
+    toast("Add a title and a script of at least 20 characters, or try the premade video.");
+    return;
+  }
+  cutoutBusy = true;
+  $("cutoutSubmit").disabled = true;
+  $("cutoutVault").disabled = true;
+  try {
+    await api("/cutout-tales/jobs", {
+      method: "POST",
+      body: JSON.stringify({
+        title: template ? "The Vault" : title,
+        script: template ? "" : script,
+        template: template || null,
+        speed: Number($("cutoutSpeed").value),
+        use_llm: $("cutoutUseLlm").checked,
+        music: $("cutoutMusic").value,
+        orientation: $("cutoutOrientation").value,
+      }),
+    });
+    toast("Video queued. It renders in the background.");
+    await cutoutLoadJobs();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    cutoutBusy = false;
+    $("cutoutSubmit").disabled = false;
+    $("cutoutVault").disabled = false;
+  }
+}
+
+$("cutoutForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  cutoutSubmit(null);
+});
+$("cutoutVault").addEventListener("click", () => cutoutSubmit("vault"));

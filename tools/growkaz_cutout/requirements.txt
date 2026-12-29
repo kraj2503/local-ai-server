@@ -1,0 +1,11 @@
+# Renderer (required)
+pycairo>=1.26
+numpy
+pillow
+
+# Voices and captions (required for Cutout Tales)
+kokoro-onnx
+soundfile
+faster-whisper
+# Do not install misaki[en]: it needs spaCy, which does not build on Python 3.14. kokoro-onnx has its own phonemiser.
+# Model files (not pip): kokoro-v1.0.onnx and voices-v1.0.bin from the kokoro-onnx GitHub releases into ~/kokoro-models.
