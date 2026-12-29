@@ -18,49 +18,11 @@ VW, VH = 1080, 1920
 K = VH / H                       # world units -> pixels
 WIN = VW / K                     # visible world width, 607.5
 COL = {'N': (1, 1, 1), 'MAYA': (1, .85, .29), 'CRANE': (1, .36, .3), 'LEO': (1, .62, .24)}
+import captions as CAP
+CHUNKS = CAP.build_chunks(WORDS)
 
 
-def build_chunks():
-    chunks, cur = [], []
-    for i, w in enumerate(WORDS):
-        cur.append(w); nxt = WORDS[i + 1] if i + 1 < len(WORDS) else None
-        end = w['w'][-1] in '.?!'; soft = w['w'][-1] in ',:;'
-        if nxt is None or nxt['line'] != w['line'] or end or len(cur) >= 3 or (soft and len(cur) >= 2) or sum(len(x['w']) for x in cur) > 20:
-            chunks.append(cur); cur = []
-    out = []
-    for i, ch in enumerate(chunks):
-        nxt = chunks[i + 1] if i + 1 < len(chunks) else None
-        t1 = nxt[0]['t0'] if nxt and nxt[0]['line'] == ch[0]['line'] else ch[-1]['t1'] + 0.25
-        out.append(dict(words=ch, t0=ch[0]['t0'] - 0.04, t1=t1))
-    return out
-
-
-CHUNKS = build_chunks()
-
-
-def draw_caps(c, t, cx, y=150):
-    """Word-synced captions: the spoken word lights up in the speaker's colour and pops."""
-    ch = next((k for k in CHUNKS if k['t0'] <= t < k['t1']), None)
-    if ch is None: return
-    fade = ease((t - ch['t0']) / 0.08)
-    font(c, 46, True); words = [w['w'].upper() for w in ch['words']]
-    space = te(c, 'M').x_advance * 0.55
-    ww = [te(c, w).x_advance for w in words]; widths = [x + space for x in ww]
-    lines, cur, cw = [], [], 0
-    for i, wd in enumerate(widths):
-        if cur and cw + wd > WIN - 50: lines.append(cur); cur, cw = [], 0
-        cur.append(i); cw += wd
-    lines.append(cur)
-    who = ch['words'][0]['who']
-    for li, idxs in enumerate(lines):
-        total = sum(widths[i] for i in idxs) - space; x = cx - total / 2
-        for i in idxs:
-            w = ch['words'][i]; on = w['t0'] - 0.02 <= t < max(w['t1'], w['t0'] + 0.1)
-            k = 1 + (0.07 * back_out((t - w['t0']) / 0.12) if on else 0)
-            c.save(); c.translate(x + ww[i] / 2, y + li * 58); c.scale(k, k); c.move_to(-ww[i] / 2, 0); c.text_path(words[i])
-            c.set_line_join(cairo.LINE_JOIN_ROUND); c.set_source_rgba(0.08, 0.05, 0.1, fade); c.set_line_width(10); c.stroke_preserve()
-            col = COL[who] if on else (1, 1, 1); c.set_source_rgba(*col, fade); c.fill(); c.restore()
-            x += widths[i]
+def draw_caps(c, t, cx, y=150): CAP.draw_caps(c, t, CHUNKS, COL, cx, y, WIN - 50)
 
 
 def dark(a, tint=(0.02, 0.0, 0.06)):
@@ -94,7 +56,7 @@ def say(i, pad=0.05):
     return [(pad, LINES[i]['speech_end'] - LINES[i]['t0'])]
 
 
-def shot(sent, bg, chars, ov, cx=960, mood='dusk', zoom=(1.0, 1.14), fg=None, cx2=None, **kw):
+def shot(sent, bg, chars, ov, cx=960, mood='dusk', zoom=(1.0, 1.1), fg=None, cx2=None, **kw):
     s = Shot(0, sent[0], sent[1], bg, chars, ov, fg=fg, zoom=zoom, focus=(cx, H*0.55), bgargs=dict(mood=mood, **kw))
     s.cx, s.cx2 = cx, cx if cx2 is None else cx2
     return s
@@ -119,11 +81,11 @@ def part1():
     m = maya(L, pose='sad', expr='shock', e=[(d(2) * 0.55, 'sad')], flip=True)
     boss = C('boss', R_, 1.05, pose='point', expr='angry', talk=say(2), flip=True)
     def o(c, lt): stamp(c, lt, d(2) * 0.55, 960, 800, "ACCUSED", rot=-0.08, size=44)
-    S.append(shot((2, 2), 'office', [m, boss], o, mood='day', zoom=(1.0, 1.18)))
+    S.append(shot((2, 2), 'office', [m, boss], o, mood='day', zoom=(1.0, 1.1)))
     # 3  night street: resolve
     m = maya(960, pose='think', expr='angry')
     def o(c, lt): icon(c, lt, 0.4, 960, 400, 'question', 1.1)
-    S.append(shot((3, 3), 'street', [m], o, mood='night', zoom=(1.0, 1.15)))
+    S.append(shot((3, 3), 'street', [m], o, mood='night', zoom=(1.0, 1.1)))
     # 4  roof: the thief
     leo, m = C('friend1', R_, 1.05, pose='hold', expr='sly', flip=True), maya(L, pose='cross', expr='shock')
     def o(c, lt):
@@ -132,22 +94,22 @@ def part1():
     S.append(shot((4, 4), 'roof', [m, leo], o, mood='night', zoom=(1.0, 1.1)))
     # 5  confession (Leo)
     leo = C('friend1', R_, 1.05, pose='sad', expr='sad', talk=say(5), flip=True); m = maya(L, pose='idle', expr='worried')
-    S.append(shot((5, 5), 'roof', [m, leo], None, mood='night', zoom=(1.0, 1.2)))
+    S.append(shot((5, 5), 'roof', [m, leo], None, mood='night', zoom=(1.0, 1.1)))
     # 6  Maya turns the tables
     m = maya(L, pose='point', expr='angry', talk=say(6)); leo = C('friend1', R_, 1.05, pose='sad', expr='shock', flip=True)
     def o(c, lt): icon(c, lt, 0.5, R_, 430, 'warning', 0.9)
-    S.append(shot((6, 6), 'roof', [m, leo], o, mood='night', zoom=(1.05, 1.25), fg=dark(0.18)))
+    S.append(shot((6, 6), 'roof', [m, leo], o, mood='night', zoom=(1.05, 1.1), fg=dark(0.18)))
     # 7  Leo whispers (darker, closer)
     leo = C('friend1', R_, 1.05, pose='sad', expr='worried', talk=say(7), flip=True); m = maya(L, pose='cross', expr='shock')
-    S.append(shot((7, 7), 'roof', [m, leo], None, mood='night', zoom=(1.12, 1.32), fg=dark(0.3)))
+    S.append(shot((7, 7), 'roof', [m, leo], None, mood='night', zoom=(1.0, 1.1), fg=dark(0.3)))
     # 8  the door
     m = maya(900, pose='idle', expr='worried'); leo = C('friend1', 1055, 1.05, pose='idle', expr='shock')
     holder = []
-    s8 = shot((8, 8), 'roof', [m, leo], None, mood='night', cx=1120, zoom=(1.05, 1.2), fg=door(holder)); holder.append(s8); S.append(s8)
+    s8 = shot((8, 8), 'roof', [m, leo], None, mood='night', cx=1120, zoom=(1.05, 1.1), fg=door(holder)); holder.append(s8); S.append(s8)
     # 9  the reveal
     boss = C('boss', 960, 1.5, pose='hips', expr='sly', talk=say(9), flip=False)
     def o(c, lt): stamp(c, lt, 1.5, 960, 860, "TO BE CONTINUED", rot=-0.05, size=38)
-    S.append(shot((9, 9), 'roof', [boss], o, mood='night', zoom=(1.15, 1.4), fg=dark(0.42, (0.12, 0.0, 0.02))))
+    S.append(shot((9, 9), 'roof', [boss], o, mood='night', zoom=(1.0, 1.1), fg=dark(0.42, (0.12, 0.0, 0.02))))
     return S
 
 

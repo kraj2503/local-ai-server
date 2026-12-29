@@ -3753,6 +3753,8 @@ function cutoutJobCard(job) {
   card.append(head);
   const meta = [new Date(job.created_at).toLocaleString()];
   if (job.duration) meta.push(`${Math.round(job.duration)} s`);
+  meta.push(job.orientation === "landscape" ? "16:9" : "9:16");
+  if (job.speakers && job.speakers.length) meta.push(job.speakers.map((who) => `${who.name} (${who.voice})`).join(", "));
   if (job.planner) meta.push(job.planner === "llm" ? "AI-planned shots" : job.planner === "mixed" ? "AI + simple shots" : "simple shots");
   card.append(cutoutEl("div", "muted tiny", meta.join(" · ")));
   if (job.status === "running" || job.status === "queued") {
@@ -3837,7 +3839,8 @@ $("cutoutForm").addEventListener("submit", async (event) => {
         script: $("cutoutScript").value.trim(),
         speed: Number($("cutoutSpeed").value),
         use_llm: $("cutoutUseLlm").checked,
-        use_music: $("cutoutUseMusic").checked,
+        music: $("cutoutMusic").value,
+        orientation: $("cutoutOrientation").value,
       }),
     });
     toast("Video queued. It renders in the background.");

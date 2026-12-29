@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -22,7 +24,8 @@ class JobCreate(BaseModel):
     script: str = Field(min_length=20, max_length=20000)
     speed: float = Field(default=1.0, ge=0.7, le=1.4)
     use_llm: bool = True
-    use_music: bool = False
+    music: Literal["none", "calm", "suspense"] = "calm"
+    orientation: Literal["vertical", "landscape"] = "vertical"
 
 
 def _job_or_404(settings: Settings, job_id: str) -> dict:
@@ -56,7 +59,7 @@ async def create_job(
     try:
         job = pipeline.create_job(
             settings, payload.title, payload.script,
-            speed=payload.speed, use_llm=payload.use_llm, use_music=payload.use_music,
+            speed=payload.speed, use_llm=payload.use_llm, music=payload.music, orientation=payload.orientation,
         )
     except pipeline.CutoutError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

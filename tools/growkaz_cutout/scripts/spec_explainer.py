@@ -25,10 +25,18 @@ import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, '..', 'examples'))
 from engine import *
-from money_explainer import Shot, C, speech, qlist, flow, render, SETS
+from money_explainer import Shot, C, speech, qlist, flow, SETS
+import captions as CAP
 
 TIM = json.load(open(os.environ.get('TIMING', 'timing.json')))
 SPEC = json.load(open(os.environ.get('SPEC', 'spec.json')))
+_WP = os.environ.get('WORDS', 'words.json')
+CHUNKS = CAP.build_chunks(json.load(open(_WP))) if os.path.exists(_WP) else []
+COLORS = {k: tuple(v) for k, v in SPEC.get('colors', {}).items()}
+VERT = SPEC.get('orientation') == 'vertical'
+VW, VH = (1080, 1920) if VERT else (W, H)
+K = VH / H                      # vertical: world units -> pixels; the camera looks through a 9:16 window
+WIN = VW / K
 ICONS = {'money', 'bag', 'house', 'heart', 'shield', 'clock', 'trophy', 'scale', 'question', 'bill', 'warning', 'phone', 'briefcase', 'gear', 'book', 'lock', 'handshake'}
 
 
@@ -94,19 +102,40 @@ def build_part(pi):
         bg = sd.get('set') if sd.get('set') in SETS else 'plain'
         mood = sd.get('mood') if sd.get('mood') in MOODS else 'dusk'
         args = {'mood': mood} if bg in ('apt', 'office', 'street', 'dinner', 'roof') else {}
-        shots.append(Shot(pi, i0, i1, bg, chars, ov, bgargs=args))
+        cx = _num(sd.get('cx'), 960, WIN / 2, W - WIN / 2) if VERT else 960
+        zoom = (1.0, 1.08) if VERT else (1.0, 1.1)   # gentle push-in; never enough to crop the cast out
+        sh = Shot(pi, i0, i1, bg, chars, ov, zoom=zoom, focus=(cx, H * 0.55), bgargs=args); sh.cx = cx
+        shots.append(sh)
     return shots
 
 
 for _n in range(1, len(TIM) + 1):  # part1(), part2(), ... as sfx.py expects
     globals()[f'part{_n}'] = (lambda pi=_n - 1: build_part(pi))
 
+def frame_fn(shots, dur):
+    def frame(t):
+        surf = cairo.ImageSurface(cairo.FORMAT_RGB24, VW, VH); c = cairo.Context(surf)
+        sh = next((x for x in shots if x.t0 <= t < x.t1), shots[-1]); cx = getattr(sh, 'cx', W / 2)
+        c.save()
+        if VERT: c.scale(K, K); c.translate(-(cx - WIN / 2), 0)
+        sh.render(c, t)
+        CAP.draw_caps(c, t, CHUNKS, COLORS, cx if VERT else W / 2, 150 if VERT else H - 80, (WIN - 50) if VERT else W - 400, size=46 if VERT else 52)
+        c.restore()
+        f = 0
+        if sh is not shots[0]: f = max(f, 1 - ease((t - sh.t0) / 0.2))
+        if sh is not shots[-1]: f = max(f, ease((t - (sh.t1 - 0.15)) / 0.15))
+        f = max(f, 1 - ease(t / 0.4), ease((t - (dur - 0.7)) / 0.7))
+        if f > 0: c.set_source_rgba(0, 0, 0, f); c.paint()
+        return surf
+    return frame
+
+
 if __name__ == '__main__':
+    from render import encode, contact_sheet
     part = int(sys.argv[1]); mode = sys.argv[2] if len(sys.argv) > 2 else 'full'
-    shots = build_part(part - 1); dur = TIM[part - 1][-1]['t1']
+    shots = build_part(part - 1); dur = TIM[part - 1][-1]['t1']; frame = frame_fn(shots, dur)
     if mode == 'qc':
-        from render import contact_sheet
-        ts = [s.t0 + (s.t1 - s.t0) * 0.75 for s in shots]
-        print(contact_sheet(render(shots, dur, None, ts), f'qc{part}.jpg', cols=4, width=480))
+        ts = [x.t0 + (x.t1 - x.t0) * 0.7 for x in shots]
+        print(contact_sheet([frame(t) for t in ts], f'qc{part}.jpg', cols=6 if VERT else 4, width=300 if VERT else 480))
     else:
-        render(shots, dur, f'part{part}_video.mp4')
+        encode(frame, dur, f'part{part}_video.mp4', crf=18)

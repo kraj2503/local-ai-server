@@ -10,7 +10,7 @@ import numpy as np
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--duration', type=float, required=True); ap.add_argument('--out', default='bed.wav'); ap.add_argument('--cues', default='cues.wav')
-ap.add_argument('--heart', type=float); ap.add_argument('--creak', type=float); ap.add_argument('--riser', type=float); ap.add_argument('--drop', type=float)
+ap.add_argument('--mood', choices=['suspense', 'calm'], default='suspense'); ap.add_argument('--heart', type=float); ap.add_argument('--creak', type=float); ap.add_argument('--riser', type=float); ap.add_argument('--drop', type=float)
 a = ap.parse_args()
 SR = 44100; N = int((a.duration + 0.5) * SR); t = np.arange(N) / SR
 rng = np.random.default_rng(7)
@@ -27,10 +27,14 @@ def env(n, atk=0.003, dec=8.0):
 
 # --- drone: A1 + a dissonant minor second above, slow swell, rises in level toward the end
 ramp = np.interp(t, [0, a.duration * 0.55, a.duration], [0.35, 0.6, 1.0])
-drone = sum(w * np.sin(2 * np.pi * f * t + p) for f, w, p in ((55, 1, 0), (110, .5, 1), (58.3, .55, 2), (82.4, .35, 3), (164.8, .12, 4)))
-drone *= (0.8 + 0.2 * np.sin(2 * np.pi * 0.11 * t)) * ramp * 0.25
+if a.mood == 'calm':   # warm A-major pad, flat level, no tension
+    drone = sum(w * np.sin(2 * np.pi * f * t + p) for f, w, p in ((110, 1, 0), (138.6, .6, 1), (164.8, .7, 2), (220, .35, 3), (277.2, .15, 4)))
+    drone *= (0.85 + 0.15 * np.sin(2 * np.pi * 0.08 * t)) * 0.2
+else:
+    drone = sum(w * np.sin(2 * np.pi * f * t + p) for f, w, p in ((55, 1, 0), (110, .5, 1), (58.3, .55, 2), (82.4, .35, 3), (164.8, .12, 4)))
+    drone *= (0.8 + 0.2 * np.sin(2 * np.pi * 0.11 * t)) * ramp * 0.25
 # --- music box: sparse A-minor notes, each a decaying bell
-notes = [880.0, 659.3, 698.5, 523.3, 659.3, 440.0, 523.3, 392.0]
+notes = [880.0, 659.3, 698.5, 523.3, 659.3, 440.0, 523.3, 392.0] if a.mood == 'suspense' else [659.3, 554.4, 880.0, 740.0, 659.3, 554.4, 440.0, 554.4]
 box = np.zeros(N); at = 1.2; k = 0
 while at < (a.drop or a.duration) - 0.5:
     n = int(1.6 * SR); x = np.arange(n) / SR; f = notes[k % len(notes)]

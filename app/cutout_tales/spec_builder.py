@@ -1,8 +1,9 @@
-"""Turn sentence timings into a shot spec for tools/growkaz_cutout/scripts/spec_explainer.py.
+"""Turn timed, spoken lines into a shot spec for tools/growkaz_cutout/scripts/spec_explainer.py.
 
-Shot boundaries are always computed here, so the video covers the whole narration. A local LLM (Ollama) only fills in
-the visual design of each shot; every shot is sanitised, and any shot the model gets wrong falls back to a
-deterministic design. Pure Python: no rendering libraries needed.
+Shot boundaries, who is on screen, where they stand, when their mouths move and where overlays go are all decided here
+deterministically, so the cast never leaves the frame and overlays never land on faces. A local LLM (Ollama) only
+chooses the creative parts per shot (set, mood, poses, expressions, which overlays to show); every answer is validated
+and any shot the model gets wrong falls back to the deterministic design. Pure Python: no rendering libraries needed.
 """
 from __future__ import annotations
 
@@ -12,91 +13,92 @@ from typing import Any, Awaitable, Callable
 
 SETS = ("apt", "night", "office", "street", "stage", "dinner", "plain", "roof")
 MOODS = ("dusk", "night", "day", "gold")
-CHARS = ("you", "mom", "dad", "boss", "rich", "hero", "friend1", "friend2", "kid", "worker")
 POSES = ("idle", "hips", "cross", "point", "shrug", "think", "wave", "up", "sad", "hold", "present")
 EXPRS = ("neutral", "happy", "worried", "angry", "sly", "think", "sad", "shock")
 ICONS = ("money", "bag", "house", "heart", "shield", "clock", "trophy", "scale", "question", "bill",
          "warning", "phone", "briefcase", "gear", "book", "lock", "handshake")
-OVERLAY_KINDS = ("tag", "stamp", "bigword", "caption", "icon", "speech", "qlist", "flow")
+OVERLAY_KINDS = ("tag", "stamp", "bigword", "icon")  # others (captions, bubbles) are drawn by the renderer from the audio
 
 MIN_SHOT_SECONDS = 3.0
-MAX_SHOT_SENTENCES = 3
-MAX_OVERLAYS = 4
+MAX_SHOT_LINES = 3
+MAX_OVERLAYS = 3
 
 Timing = list[list[dict[str, Any]]]
+Cast = dict[str, dict[str, Any]]
 LLMCall = Callable[[str], Awaitable[str]]
 
 _ICON_WORDS = {
-    "money": ("money", "cash", "rich", "wealth", "income", "salary", "pay", "earn", "profit", "price", "cost"),
+    "money": ("money", "cash", "rich", "wealth", "income", "salary", "pay", "earn", "profit", "price", "cost", "dollar"),
     "house": ("home", "house", "family", "rent"),
-    "heart": ("love", "care", "kind", "friend", "feel", "grateful"),
+    "heart": ("love", "care", "kind", "friend", "feel", "grateful", "forgive"),
     "shield": ("safe", "protect", "security", "emergency", "trust"),
-    "clock": ("time", "hour", "day", "year", "wait", "deadline"),
+    "clock": ("time", "hour", "midnight", "year", "wait", "deadline"),
     "trophy": ("win", "success", "best", "goal", "achieve"),
     "scale": ("fair", "balance", "choice", "decide", "compare"),
     "question": ("why", "how", "what", "wonder", "ask", "?"),
-    "warning": ("danger", "risk", "warn", "problem", "mistake", "fear"),
+    "warning": ("danger", "risk", "warn", "problem", "mistake", "fear", "thief"),
     "book": ("learn", "story", "read", "school", "history", "know"),
-    "briefcase": ("work", "job", "career", "business", "company"),
+    "briefcase": ("work", "job", "career", "business", "company", "boss"),
     "handshake": ("deal", "agree", "together", "partner", "team"),
-    "lock": ("secret", "private", "locked", "hidden"),
+    "lock": ("secret", "private", "locked", "hidden", "vault", "key"),
     "gear": ("system", "process", "build", "machine", "tool"),
     "phone": ("phone", "call", "message", "online", "app"),
 }
-_SET_CYCLE = ("apt", "street", "office", "night", "plain", "roof", "dinner", "stage")
+_SET_CYCLE = ("apt", "street", "office", "roof", "dinner", "night", "stage")
 _MOOD_CYCLE = ("dusk", "day", "gold", "night")
-_POSE_CYCLE = ("present", "idle", "hips", "hold", "think", "point")
+_POSE_CYCLE = ("present", "point", "hold", "hips")
 
 
-def group_shots(sentences: list[dict[str, Any]]) -> list[tuple[int, int]]:
-    """Group consecutive sentences into shots of at least MIN_SHOT_SECONDS and at most MAX_SHOT_SENTENCES sentences."""
+class Layout:
+    """Per-orientation geometry in the renderer's 1920x1080 world."""
+
+    def __init__(self, orientation: str):
+        self.vertical = orientation == "vertical"
+        self.max_chars = 2 if self.vertical else 3
+        self.scale = 1.05 if self.vertical else 1.25
+        self.xs = {1: [960], 2: [825, 1095], 3: [520, 960, 1400]} if self.vertical is False else {1: [960], 2: [825, 1095]}
+        if self.vertical:
+            self.xs[3] = self.xs[2]
+        self.tag_y = 430 if self.vertical else 300
+        self.top_y = 330 if self.vertical else 200
+        self.stamp = (960, 820) if self.vertical else (1500, 700)
+
+    def positions(self, n: int) -> list[tuple[float, bool]]:
+        xs = self.xs[min(max(n, 1), self.max_chars)]
+        return [(x, i == len(xs) - 1 and len(xs) > 1) for i, x in enumerate(xs)]  # right-most faces left
+
+
+def group_shots(lines: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    """Group consecutive lines into shots of at least MIN_SHOT_SECONDS; a character's line is never merged with another speaker."""
     groups: list[tuple[int, int]] = []
-    i = 0
-    n = len(sentences)
+    i, n = 0, len(lines)
     while i < n:
         j = i
-        while j < n - 1 and (sentences[j]["t1"] - sentences[i]["t0"]) < MIN_SHOT_SECONDS and (j - i + 1) < MAX_SHOT_SENTENCES:
+        while (j < n - 1 and lines[j + 1]["who"] == lines[i]["who"] and (lines[j]["t1"] - lines[i]["t0"]) < MIN_SHOT_SECONDS
+               and (j - i + 1) < MAX_SHOT_LINES):
             j += 1
         groups.append((i, j))
         i = j + 1
-    if len(groups) > 1 and (sentences[groups[-1][1]]["t1"] - sentences[groups[-1][0]]["t0"]) < 1.5:
-        a, _ = groups[-2]
-        groups[-2:] = [(a, groups[-1][1])]
+    if len(groups) > 1:
+        a, b = groups[-1]
+        if (lines[b]["t1"] - lines[a]["t0"]) < 1.5 and lines[a]["who"] == lines[groups[-2][1]]["who"]:
+            groups[-2:] = [(groups[-2][0], b)]
     return groups
-
-
-def _shorten(text: str, limit: int = 64) -> str:
-    text = " ".join(text.split()).strip("“”\"' ")
-    if len(text) <= limit:
-        return text
-    cut = text[:limit].rsplit(" ", 1)[0]
-    return cut.rstrip(",;:") + "…"
 
 
 def _icon_for(text: str) -> str | None:
     lowered = text.lower()
     for kind, words in _ICON_WORDS.items():
-        if any(re.search(rf"\b{re.escape(w)}", lowered) if w != "?" else "?" in lowered for w in words):
+        if any((re.search(rf"\b{re.escape(w)}", lowered) if w != "?" else "?" in lowered) for w in words):
             return kind
     return None
 
 
-def heuristic_shot(index: int, text: str, duration: float) -> dict[str, Any]:
-    expr = "think" if "?" in text else "happy" if "!" in text else "neutral"
-    side = 420 if index % 2 == 0 else 1500
-    overlays: list[dict[str, Any]] = [
-        {"k": "caption", "t": 0.4, "t1": max(1.0, duration - 0.3), "text": _shorten(text), "y": 150}
-    ]
-    icon = _icon_for(text)
-    if icon:
-        overlays.append({"k": "icon", "t": 0.9, "x": side, "y": 480, "kind": icon, "s": 1.1})
-    return {
-        "set": _SET_CYCLE[index % len(_SET_CYCLE)],
-        "mood": _MOOD_CYCLE[index % len(_MOOD_CYCLE)],
-        "chars": [{"n": "you", "x": 960, "s": 1.3, "pose": _POSE_CYCLE[index % len(_POSE_CYCLE)], "expr": expr,
-                   "talk": [[0.2, round(max(0.5, duration - 0.3), 2)]]}],
-        "overlays": overlays,
-    }
+def _shorten(text: str, limit: int = 40) -> str:
+    text = " ".join(str(text).split()).strip("“”\"' ")
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
 def _num(value: Any, default: float, lo: float, hi: float) -> float:
@@ -106,121 +108,163 @@ def _num(value: Any, default: float, lo: float, hi: float) -> float:
         return default
 
 
-def _sanitize_char(raw: Any, duration: float) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
+class _Slots:
+    """Fixed overlay slots, so overlays never collide with each other or sit on a face."""
+
+    def __init__(self, layout: Layout, char_x: dict[str, float], fallback_x: float):
+        self.layout, self.char_x, self.fallback_x = layout, char_x, fallback_x
+        self.used: set[str] = set()
+
+    def place(self, kind: str, ov: dict[str, Any]) -> dict[str, Any] | None:
+        lay = self.layout
+        if kind == "tag" and "mid" not in self.used:
+            self.used.add("mid")
+            return {**ov, "x": self.char_x.get(ov.get("who"), self.fallback_x), "y": lay.tag_y}
+        if kind == "bigword" and "top" not in self.used:
+            self.used.add("top")
+            return {**ov, "x": 960, "y": lay.top_y, "size": min(ov.get("size", 84), 90 if lay.vertical else 100)}
+        if kind == "icon":
+            if lay.vertical:
+                for zone, y in (("top", lay.top_y), ("mid", 480)):
+                    if zone not in self.used:
+                        self.used.add(zone)
+                        return {**ov, "x": 960, "y": y, "s": 0.8}
+            elif "side" not in self.used:
+                self.used.add("side")
+                return {**ov, "x": 280 if len(self.char_x) < 3 or min(self.char_x.values()) > 400 else 1650, "y": 450, "s": 1.1}
+        if kind == "stamp" and "low" not in self.used:
+            self.used.add("low")
+            return {**ov, "x": lay.stamp[0], "y": lay.stamp[1], "size": 40 if lay.vertical else 36}
         return None
-    char: dict[str, Any] = {
-        "n": raw.get("n") if raw.get("n") in CHARS else "you",
-        "x": _num(raw.get("x"), 960, 200, 1720),
-        "s": _num(raw.get("s"), 1.25, 0.9, 1.4),
-        "pose": raw.get("pose") if raw.get("pose") in POSES else "idle",
-        "expr": raw.get("expr") if raw.get("expr") in EXPRS else "neutral",
-        "flip": bool(raw.get("flip")),
-    }
-    talk = []
-    for pair in (raw.get("talk") or [])[:3]:
-        if isinstance(pair, (list, tuple)) and len(pair) == 2:
-            a, b = _num(pair[0], 0, 0, duration), _num(pair[1], 0, 0, duration)
-            if b > a:
-                talk.append([a, b])
-    char["talk"] = talk
-    for key, allowed in (("g", POSES), ("e", EXPRS)):
-        items = []
-        for pair in (raw.get(key) or [])[:3]:
-            if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[1] in allowed:
-                items.append([_num(pair[0], 0, 0, duration), pair[1]])
-        char[key] = items
-    return char
 
 
-def _sanitize_overlay(raw: Any, duration: float, n_chars: int) -> dict[str, Any] | None:
-    if not isinstance(raw, dict) or raw.get("k") not in OVERLAY_KINDS:
-        return None
-    kind = raw["k"]
-    out: dict[str, Any] = {"k": kind, "t": _num(raw.get("t"), 0.4, 0, max(0.0, duration - 0.8))}
-    out["x"] = _num(raw.get("x"), 960, 200, 1720)
-    out["y"] = _num(raw.get("y"), 300, 140, 900)
-    text = _shorten(str(raw.get("text") or raw.get("title") or ""), 60)
-    if kind in ("tag", "stamp", "bigword", "caption", "speech"):
-        if not text:
-            return None
-        out["text"] = text
-        if kind == "tag" and raw.get("sub"):
-            out["sub"] = _shorten(str(raw["sub"]), 36)
-    if kind == "bigword":
-        out["size"] = _num(raw.get("size"), 84, 50, 100)
-    if kind in ("caption", "speech"):
-        out["t1"] = _num(raw.get("t1"), out["t"] + 3, out["t"] + 0.8, duration)
-    if kind == "caption":
-        out["y"] = 150
-    if kind == "speech":
-        if n_chars == 0:
-            return None
-        out["c"] = int(_num(raw.get("c"), 0, 0, n_chars - 1))
-        out["think"] = bool(raw.get("think"))
-    if kind == "icon":
-        if raw.get("kind") not in ICONS:
-            return None
-        out["kind"] = raw["kind"]
-        out["s"] = _num(raw.get("s"), 1.0, 0.7, 1.6)
-    if kind == "qlist":
-        items = []
-        for item in (raw.get("items") or [])[:4]:
-            if isinstance(item, (list, tuple)) and len(item) >= 2 and str(item[1]).strip():
-                mark = item[2] if len(item) > 2 and item[2] in ("check", "q", "x") else None
-                items.append([_num(item[0], 0.3, 0, duration), _shorten(str(item[1]), 48), mark])
-        if not items:
-            return None
-        out["items"] = items
-        out["title"] = _shorten(str(raw.get("title") or ""), 36)
-        out["x"], out["y"] = 650, 470
-    if kind == "flow":
-        if not (raw.get("a") and raw.get("b")):
-            return None
-        out["a"], out["b"] = _shorten(str(raw["a"]), 60), _shorten(str(raw["b"]), 60)
-        out["t1"] = _num(raw.get("t1"), out["t"] + 1.7, out["t"] + 0.5, duration)
+def _context(lines: list[dict[str, Any]], groups: list[tuple[int, int]], cast: Cast, layout: Layout) -> list[dict[str, Any]]:
+    """Per shot: its lines, duration, on-screen speakers (carried across narration shots) and first-appearance flags."""
+    order = [w for w in dict.fromkeys(l["who"] for l in lines) if not cast.get(w, {}).get("narrator", False)]
+    present: list[str] = order[: layout.max_chars]
+    shots, seen = [], set()
+    for idx, (i0, i1) in enumerate(groups):
+        sub = lines[i0 : i1 + 1]
+        speakers = [w for w in dict.fromkeys(l["who"] for l in sub) if w in cast and not cast[w].get("narrator")]
+        if speakers:
+            present = speakers[: layout.max_chars]
+            others = [w for w in order if w not in present]  # keep the previous partner in frame for dialogue
+            if len(present) < layout.max_chars and others and idx > 0 and len(speakers) == 1:
+                prev = [w for w in shots[-1]["present"] if w not in present]
+                present = (present + prev)[: layout.max_chars] if prev else present
+        t0, t1 = sub[0]["t0"], sub[-1]["t1"]
+        shots.append({
+            "index": idx, "range": (i0, i1), "lines": sub, "t0": t0, "duration": t1 - t0, "present": list(present),
+            "text": " ".join(l["text"] for l in sub), "new": [w for w in present if w not in seen],
+        })
+        seen.update(present)
+    return shots
+
+
+def _chars(shot: dict[str, Any], cast: Cast, layout: Layout, poses: dict[str, str] | None = None, exprs: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    who_list = shot["present"] or [w for w, c in cast.items() if c.get("char")][:1]
+    out = []
+    for k, (who, (x, flip)) in enumerate(zip(who_list, layout.positions(len(who_list)))):
+        lines = [l for l in shot["lines"] if l["who"] == who]
+        talk = [[round(max(0.05, l["t0"] - shot["t0"] + 0.05), 2), round(max(0.3, l.get("speech_end", l["t1"]) - shot["t0"]), 2)] for l in lines]
+        text = lines[0]["text"] if lines else ""
+        expr = (exprs or {}).get(who) or ("think" if text.endswith("?") else "angry" if text.endswith("!") else "neutral")
+        pose = (poses or {}).get(who) or (_POSE_CYCLE[(shot["index"] + k) % len(_POSE_CYCLE)] if lines else "idle")
+        out.append({"n": cast[who]["char"], "who": who, "x": x, "s": layout.scale, "pose": pose, "expr": expr, "flip": flip, "talk": talk})
     return out
 
 
-def sanitize_shot(raw: Any, duration: float) -> dict[str, Any] | None:
-    """Validate one LLM-designed shot; None means unusable (caller falls back to the heuristic design)."""
+def heuristic_shot(shot: dict[str, Any], cast: Cast, layout: Layout) -> dict[str, Any]:
+    idx = shot["index"]
+    chars = _chars(shot, cast, layout)
+    slots = _Slots(layout, {c["who"]: c["x"] for c in chars}, chars[0]["x"] if chars else 960)
+    overlays: list[dict[str, Any]] = []
+    for who in shot["new"][:1]:
+        o = slots.place("tag", {"k": "tag", "t": 0.3, "text": cast[who]["name"].upper(), "who": who})
+        if o:
+            overlays.append(o)
+    icon = _icon_for(shot["text"])
+    if icon:
+        o = slots.place("icon", {"k": "icon", "t": 0.9, "kind": icon})
+        if o:
+            overlays.append(o)
+    return {"set": _SET_CYCLE[(idx // 2) % len(_SET_CYCLE)], "mood": _MOOD_CYCLE[(idx // 2) % len(_MOOD_CYCLE)],
+            "chars": chars, "overlays": overlays}
+
+
+def sanitize_shot(raw: Any, shot: dict[str, Any], cast: Cast, layout: Layout) -> dict[str, Any] | None:
+    """Merge one LLM-designed shot over the deterministic geometry. None means unusable (caller uses the heuristic)."""
     if not isinstance(raw, dict):
         return None
-    chars = [c for c in (_sanitize_char(c, duration) for c in (raw.get("chars") or [])[:3]) if c]
-    overlays = []
+    names = {w: w for w in cast}
+    names.update({c["name"].upper(): w for w, c in cast.items()})
+
+    def norm(mapping: Any, allowed: tuple[str, ...]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        if isinstance(mapping, dict):
+            for k, v in mapping.items():
+                who = names.get(str(k).upper())
+                if who and v in allowed:
+                    out[who] = v
+        return out
+
+    chars = _chars(shot, cast, layout, norm(raw.get("poses"), POSES), norm(raw.get("expressions"), EXPRS))
+    duration = shot["duration"]
+    slots = _Slots(layout, {c["who"]: c["x"] for c in chars}, chars[0]["x"] if chars else 960)
+    overlays: list[dict[str, Any]] = []
     for item in (raw.get("overlays") or [])[: MAX_OVERLAYS + 2]:
-        cleaned = _sanitize_overlay(item, duration, len(chars))
-        if cleaned:
-            overlays.append(cleaned)
-    if not overlays and not chars:
-        return None
-    # Never let two overlays pop in at the same instant; nudge later ones.
+        if not isinstance(item, dict) or item.get("k") not in OVERLAY_KINDS:
+            continue
+        kind = item["k"]
+        base: dict[str, Any] = {"k": kind, "t": round(_num(item.get("t"), 0.4, 0.2, max(0.2, duration - 0.9)), 2)}
+        text = _shorten(item.get("text") or item.get("title") or "", 22 if kind == "bigword" else 26)
+        if kind in ("tag", "stamp", "bigword"):
+            if not text:
+                continue
+            base["text"] = text.upper() if kind != "tag" else text
+        if kind == "tag":
+            base["who"] = names.get(str(item.get("who", "")).upper())
+            if item.get("sub"):
+                base["sub"] = _shorten(item["sub"], 28)
+        if kind == "bigword":
+            base["size"] = _num(item.get("size"), 84, 50, 100)
+        if kind == "icon":
+            if item.get("kind") not in ICONS:
+                continue
+            base["kind"] = item["kind"]
+        placed = slots.place(kind, base)
+        if placed:
+            overlays.append(placed)
+    overlays = overlays[:MAX_OVERLAYS]
     seen: list[float] = []
-    for o in sorted(overlays, key=lambda o: o["t"]):
-        while any(abs(o["t"] - s) < 0.25 for s in seen) and o["t"] < duration - 0.8:
-            o["t"] = round(o["t"] + 0.3, 2)
+    for o in sorted(overlays, key=lambda o: o["t"]):  # never pop two overlays in at once
+        while any(abs(o["t"] - s) < 0.3 for s in seen) and o["t"] < duration - 0.9:
+            o["t"] = round(o["t"] + 0.35, 2)
         seen.append(o["t"])
-    return {
-        "set": raw.get("set") if raw.get("set") in SETS else "plain",
-        "mood": raw.get("mood") if raw.get("mood") in MOODS else "dusk",
-        "chars": chars,
-        "overlays": overlays[:MAX_OVERLAYS],
-    }
+    if not overlays:
+        return None
+    return {"set": raw.get("set") if raw.get("set") in SETS else "plain",
+            "mood": raw.get("mood") if raw.get("mood") in MOODS else "dusk", "chars": chars, "overlays": overlays}
 
 
-def _prompt(title: str, shots: list[dict[str, Any]]) -> str:
-    listing = "\n".join(f'{s["index"]}. ({s["duration"]:.1f}s) {s["text"]}' for s in shots)
-    return f"""You design shots for a flat-vector cutout-animation explainer video titled "{title}".
-Return ONLY JSON: {{"shots": [{{"i": <shot number>, "set": ..., "mood": ..., "chars": [...], "overlays": [...]}}]}} with one entry per shot below.
-Frame is 1920x1080. Times are seconds from the start of that shot.
-set: one of {list(SETS)}. mood: one of {list(MOODS)}.
-chars (0-3 per shot): {{"n": one of {list(CHARS)}, "x": 300-1620, "s": 1.2, "pose": one of {list(POSES)}, "expr": one of {list(EXPRS)}, "flip": false, "talk": [[start,end]]}}.
-overlays (1-3 per shot, each with "k" and "t"):
- tag {{x,y,"title","sub"}} name label (y 250-400, beside a character, not on the face); stamp {{x,y,"text"}} short red stamp;
- bigword {{x:960,y:200-450,"text","size"}} big key word, best with no characters; caption {{"text","t1"}} one-line subtitle;
- icon {{x,y,"kind": one of {list(ICONS)},"s"}} (y 300-550, x 400 or 1500); speech {{"c": char index,"text","t1","think"}} bubble;
- qlist {{"title","items":[[t,"text","check|q|x"]]}} short checklist (max 4 items, use with no characters); flow {{"a","b","t1"}} two cards "from -> to".
-Rules: vary sets, moods and overlay kinds across shots; keep text under 50 characters; at most one big overlay per shot; never put two overlays at the same x,y.
+def _prompt(title: str, shots: list[dict[str, Any]], cast: Cast, layout: Layout) -> str:
+    people = ", ".join(c["name"] for c in cast.values() if not c.get("narrator")) or "(none; a host narrates)"
+    listing = "\n".join(
+        f'{s["index"] + 1}. ({s["duration"]:.1f}s) on screen: {", ".join(cast[w]["name"] for w in s["present"]) or "nobody"}. '
+        + " / ".join(f'{cast[l["who"]]["name"]}: {l["text"]}' if l["who"] in cast else l["text"] for l in s["lines"])
+        for s in shots
+    )
+    kinds = "tag, stamp, bigword, icon"
+    return f"""You art-direct shots for a flat-vector cutout-animation {"vertical reel" if layout.vertical else "video"} titled "{title}".
+Characters: {people}. Return ONLY JSON: {{"shots": [{{"i": <shot number>, "set": ..., "mood": ..., "poses": {{"NAME": pose}}, "expressions": {{"NAME": expression}}, "overlays": [...]}}]}}, one entry per shot.
+set: one of {list(SETS)}. mood: one of {list(MOODS)} (match the emotion: night for tension, gold for warmth, day for neutral, dusk for sadness).
+poses: {list(POSES)}. expressions: {list(EXPRS)}. Use poses/expressions to show how each on-screen character feels at that moment.
+overlays (0-3 per shot; positions are automatic, give only these fields): kind one of [{kinds}].
+ tag {{"k":"tag","t":0.3,"text":"NAME","who":"NAME","sub":"role"}}  label for a character when introduced;
+ stamp {{"k":"stamp","t":seconds,"text":"ACCUSED"}}  short dramatic stamp at a key beat;
+ bigword {{"k":"bigword","t":seconds,"text":"$1,000"}}  one key word or number;
+ icon {{"k":"icon","t":seconds,"kind": one of {list(ICONS)}}}.
+Rules: text under 20 characters; at most one stamp per video section; vary sets, moods and overlays across shots; spoken text is shown as captions already, so do not repeat it.
 Shots:
 {listing}"""
 
@@ -237,48 +281,39 @@ def _extract_json(text: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-async def build_spec(timing: Timing, title: str, llm: LLMCall | None = None) -> tuple[dict[str, Any], str]:
-    """Return (spec, planner) where planner is 'llm', 'mixed' (some shots fell back) or 'heuristic'."""
-    flat: list[dict[str, Any]] = []
-    parts_groups: list[list[tuple[int, int]]] = []
-    for pi, sentences in enumerate(timing):
-        groups = group_shots(sentences)
-        parts_groups.append(groups)
-        for gi, (i0, i1) in enumerate(groups):
-            text = " ".join(s["text"] for s in sentences[i0 : i1 + 1])
-            flat.append({
-                "index": len(flat) + 1, "part": pi, "group": gi, "range": (i0, i1), "text": text,
-                "duration": sentences[i1]["t1"] - sentences[i0]["t0"],
-            })
-
-    designed: dict[int, dict[str, Any]] = {}
-    if llm is not None and flat:
-        for chunk_start in range(0, len(flat), 12):  # small chunks keep a local 8B model reliable
-            chunk = flat[chunk_start : chunk_start + 12]
-            try:
-                data = _extract_json(await llm(_prompt(title, chunk)))
-            except Exception:  # noqa: BLE001 - any LLM failure just means heuristic shots
-                data = None
-            for entry in (data or {}).get("shots", []) if data else []:
-                if not isinstance(entry, dict):
-                    continue
+async def build_spec(timing: Timing, title: str, cast: Cast, llm: LLMCall | None = None, *, orientation: str = "vertical") -> tuple[dict[str, Any], str]:
+    """Return (spec, planner); planner is 'llm', 'mixed' (some shots fell back) or 'heuristic'."""
+    layout = Layout(orientation)
+    parts: list[dict[str, Any]] = []
+    total = fallbacks = 0
+    for lines in timing:
+        groups = group_shots(lines)
+        shots = _context(lines, groups, cast, layout)
+        designed: dict[int, dict[str, Any]] = {}
+        if llm is not None and shots:
+            for start in range(0, len(shots), 10):  # small chunks keep a local 8B model reliable
+                chunk = shots[start : start + 10]
                 try:
-                    idx = int(entry.get("i"))
-                except (TypeError, ValueError):
-                    continue
-                target = next((s for s in chunk if s["index"] == idx), None)
-                cleaned = sanitize_shot(entry, target["duration"]) if target else None
-                if cleaned:
-                    designed[idx] = cleaned
-
-    parts: list[dict[str, Any]] = [{"shots": []} for _ in timing]
-    fallbacks = 0
-    for shot in flat:
-        design = designed.get(shot["index"])
-        if design is None:
-            design = heuristic_shot(shot["index"] - 1, shot["text"], shot["duration"])
-            fallbacks += 1
-        parts[shot["part"]]["shots"].append({"s": list(shot["range"]), **design})
-    total = len(flat)
+                    data = _extract_json(await llm(_prompt(title, chunk, cast, layout)))
+                except Exception:  # noqa: BLE001 - any LLM failure just means heuristic shots
+                    data = None
+                for entry in (data or {}).get("shots", []) if data else []:
+                    try:
+                        target = next((s for s in chunk if s["index"] + 1 == int(entry.get("i"))), None)
+                    except (TypeError, ValueError, AttributeError):
+                        continue
+                    cleaned = sanitize_shot(entry, target, cast, layout) if target else None
+                    if cleaned:
+                        designed[target["index"]] = cleaned
+        out = []
+        for shot in shots:
+            design = designed.get(shot["index"])
+            total += 1
+            if design is None:
+                design, fallbacks = heuristic_shot(shot, cast, layout), fallbacks + 1
+            out.append({"s": list(shot["range"]), "cx": 960, **design})
+        parts.append({"shots": out})
     planner = "heuristic" if llm is None or fallbacks == total else "llm" if fallbacks == 0 else "mixed"
-    return {"title": title, "parts": parts}, planner
+    spec = {"title": title, "orientation": orientation, "parts": parts,
+            "colors": {w: list(c["color"]) for w, c in cast.items()}}
+    return spec, planner

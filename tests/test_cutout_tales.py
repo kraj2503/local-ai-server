@@ -6,103 +6,131 @@ from types import SimpleNamespace
 import pytest
 
 from app.cutout_tales import pipeline
-from app.cutout_tales.spec_builder import build_spec, group_shots, sanitize_shot
+from app.cutout_tales.script_parser import NARRATOR, ScriptError, parse_script, story_json
+from app.cutout_tales.spec_builder import Layout, build_spec, group_shots
+
+SCRIPT = """Maya worked night shifts to save a thousand dollars. Then her boss called her in.
+Crane: The vault is empty. And your name is on the log.
+Leo [am_michael]: I had no choice.
+Maya: Then why is it signed with my name?
+Behind them, the door creaked open.
+"""
 
 
-def _timing(parts=1, sentences=6, length=2.0):
-    out = []
-    for _ in range(parts):
-        out.append([
-            {"t0": i * length, "t1": (i + 1) * length, "text": f"Why does money matter number {i}?"}
-            for i in range(sentences)
-        ])
-    return out
+def _timed(lines, length=2.5):
+    out, t = [], 0.5
+    for line in lines:
+        out.append({**line, "t0": t, "t1": t + length, "speech_end": t + length - 0.3})
+        t += length
+    return [out]
 
 
 def _covered(spec, timing):
-    for part, sentences in zip(spec["parts"], timing):
+    for part, lines in zip(spec["parts"], timing):
         expected = 0
         for shot in part["shots"]:
             assert shot["s"][0] == expected
             expected = shot["s"][1] + 1
-        assert expected == len(sentences)
+        assert expected == len(lines)
 
 
-def test_group_shots_covers_every_sentence_without_tiny_shots():
-    sentences = _timing(sentences=7, length=1.0)[0]
-    groups = group_shots(sentences)
-    assert groups[0][0] == 0 and groups[-1][1] == 6
-    assert all(b + 1 == next_a for (_, b), (next_a, _) in zip(groups, groups[1:]))
-    # a too-short final shot is merged into the previous one, so the last shot may hold one extra sentence
-    assert all(b - a + 1 <= 4 for a, b in groups)
+def test_parser_assigns_voices_characters_and_splits_narration():
+    lines, cast = parse_script(SCRIPT)
+    assert [l["who"] for l in lines][:2] == [NARRATOR, NARRATOR]            # narration split into sentences
+    assert lines[2] == {"who": "CRANE", "text": "The vault is empty. And your name is on the log."}  # dialogue stays whole
+    assert cast["LEO"]["voice"] == "am_michael"                             # explicit voice honoured
+    assert cast["MAYA"]["voice"][:2] == "af" and cast["CRANE"]["voice"][:2] in ("am", "bm")  # gender hint from names
+    chars = [c["char"] for w, c in cast.items() if w != NARRATOR]
+    assert len(set(chars)) == 3
+    assert len({c["voice"] for c in cast.values()}) == len(cast)
 
 
-def test_heuristic_spec_covers_the_timeline_and_uses_only_valid_values():
-    timing = _timing(parts=2)
-    spec, planner = asyncio.run(build_spec(timing, "Money"))
-    assert planner == "heuristic"
+def test_parser_pure_narration_gets_a_host_and_limits_are_enforced():
+    _, cast = parse_script("Once upon a time there was a king. He ruled wisely for many years.")
+    assert cast[NARRATOR]["char"] == "you"
+    with pytest.raises(ScriptError):
+        parse_script("   \n  ")
+    many = "\n".join(f"Person{i}: hello there friend." for i in range(8))
+    with pytest.raises(ScriptError):
+        parse_script(many)
+
+
+def test_story_json_has_a_voice_per_speaker_and_pauses():
+    lines, cast = parse_script(SCRIPT)
+    story = story_json(lines, cast, speed=1.1)
+    assert set(story["cast"]) == set(cast) and story["lead_in"] == 0.5
+    assert all(l["gap"] >= 0.3 for l in story["lines"])
+
+
+def test_group_shots_never_merge_different_speakers_and_cover_everything():
+    lines, _ = parse_script(SCRIPT)
+    timing = _timed(lines, 1.0)[0]
+    groups = group_shots(timing)
+    assert groups[0][0] == 0 and groups[-1][1] == len(timing) - 1
+    assert all(len({timing[i]["who"] for i in range(a, b + 1)}) == 1 for a, b in groups)
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "landscape"])
+def test_heuristic_spec_places_cast_inside_the_frame_and_times_their_mouths(orientation):
+    lines, cast = parse_script(SCRIPT)
+    timing = _timed(lines)
+    spec, planner = asyncio.run(build_spec(timing, "T", cast, orientation=orientation))
+    assert planner == "heuristic" and spec["orientation"] == orientation
     _covered(spec, timing)
-    kinds = {o["k"] for p in spec["parts"] for s in p["shots"] for o in s["overlays"]}
-    assert kinds <= {"caption", "icon"}
+    layout = Layout(orientation)
+    for shot in spec["parts"][0]["shots"]:
+        assert 1 <= len(shot["chars"]) <= layout.max_chars
+        lo, hi = (700, 1220) if orientation == "vertical" else (200, 1720)
+        assert all(lo <= c["x"] <= hi for c in shot["chars"])
+        assert len({o["y"] for o in shot["overlays"] if o["k"] == "tag"}) <= 1
+    talking = [c for s in spec["parts"][0]["shots"] for c in s["chars"] if c["who"] == "CRANE" and c["talk"]]
+    assert talking and all(a < b for c in talking for a, b in c["talk"])    # the speaker's mouth moves during their line
 
 
-def test_llm_shots_are_sanitised_and_bad_shots_fall_back():
-    timing = _timing(sentences=4, length=2.0)  # 2 shots of 2 sentences each
+def test_llm_design_is_validated_and_positions_come_from_slots():
+    lines, cast = parse_script(SCRIPT)
+    timing = _timed(lines)
 
     async def llm(prompt: str) -> str:
         return json.dumps({"shots": [
-            {"i": 1, "set": "castle", "mood": "gold",
-             "chars": [{"n": "dragon", "x": 99999, "pose": "fly", "expr": "happy"}],
-             "overlays": [{"k": "bigword", "t": 0.2, "text": "X" * 200, "size": 999}, {"k": "nope"}, "junk"]},
-            {"i": 2, "set": "apt"},  # no chars and no overlays: unusable
+            {"i": 1, "set": "castle", "mood": "gold", "poses": {"MAYA": "fly"},
+             "overlays": [{"k": "bigword", "t": 0.2, "text": "X" * 200, "size": 999, "x": 99999, "y": -50}, {"k": "nope"}, "junk"]},
+            {"i": 3, "set": "office", "mood": "night", "expressions": {"CRANE": "angry", "Crane": "nonsense"},
+             "overlays": [{"k": "stamp", "t": 1, "text": "accused"}, {"k": "icon", "t": 1, "kind": "lock"}]},
         ]})
 
-    spec, planner = asyncio.run(build_spec(timing, "T", llm))
+    spec, planner = asyncio.run(build_spec(timing, "T", cast, llm, orientation="vertical"))
     assert planner == "mixed"
-    _covered(spec, timing)
     first = spec["parts"][0]["shots"][0]
     assert first["set"] == "plain" and first["mood"] == "gold"
-    assert first["chars"][0]["n"] == "you" and first["chars"][0]["x"] <= 1720 and first["chars"][0]["pose"] == "idle"
-    assert first["overlays"][0]["size"] <= 100 and len(first["overlays"][0]["text"]) <= 61
-    assert spec["parts"][0]["shots"][1]["overlays"][0]["k"] == "caption"  # heuristic fallback
+    big = next(o for o in first["overlays"] if o["k"] == "bigword")
+    assert big["size"] <= 90 and big["x"] == 960 and 0 < big["y"] < 1080 and len(big["text"]) <= 23
+    third = spec["parts"][0]["shots"][2]
+    assert next(c for c in third["chars"] if c["who"] == "CRANE")["expr"] == "angry"
+    assert {o["k"] for o in third["overlays"]} == {"stamp", "icon"}
 
 
 def test_llm_failure_falls_back_entirely():
+    lines, cast = parse_script(SCRIPT)
+
     async def llm(prompt: str) -> str:
         raise RuntimeError("ollama down")
 
-    spec, planner = asyncio.run(build_spec(_timing(), "T", llm))
+    _, planner = asyncio.run(build_spec(_timed(lines), "T", cast, llm))
     assert planner == "heuristic"
 
 
-def test_sanitize_rejects_speech_without_a_character_and_nudges_simultaneous_overlays():
-    shot = sanitize_shot({"overlays": [{"k": "speech", "text": "hi"}, {"k": "stamp", "t": 1, "text": "A"},
-                                       {"k": "tag", "t": 1, "text": "B"}]}, 6.0)
-    kinds = [o["k"] for o in shot["overlays"]]
-    assert "speech" not in kinds
-    times = [o["t"] for o in shot["overlays"]]
-    assert len(set(times)) == len(times)
-
-
-def test_split_paragraphs_splits_long_blocks():
-    script = "One. Two? Three!\n\n" + " ".join(f"Sentence {i}." for i in range(30))
-    paragraphs = pipeline.split_paragraphs(script)
-    assert paragraphs[0] == "One. Two? Three!"
-    assert len(paragraphs) == 4 and all(len(p.split(". ")) <= 12 for p in paragraphs[1:])
-
-
 def _settings(tmp_path: Path):
-    return SimpleNamespace(cutout_tales_output_dir=tmp_path, cutout_tales_max_script_chars=500)
+    return SimpleNamespace(cutout_tales_output_dir=tmp_path / "jobs", cutout_tales_max_script_chars=500)
 
 
 def test_job_ids_are_validated_and_jobs_round_trip(tmp_path):
     settings = _settings(tmp_path)
     with pytest.raises(pipeline.CutoutError):
         pipeline.job_dir(settings, "../etc")
-    job = pipeline.create_job(settings, "  My video ", "Hello there. This is a script.", speed=1.0, use_llm=False, use_music=False)
-    assert job["title"] == "My video" and job["status"] == "queued"
-    # not active in this process, so a queued job reads as interrupted rather than hanging forever
-    assert pipeline.read_job(settings, job["id"])["status"] == "failed"
+    job = pipeline.create_job(settings, "  My video ", SCRIPT, speed=1.0, use_llm=False, music="calm", orientation="vertical")
+    assert job["title"] == "My video" and job["status"] == "queued" and {s["name"] for s in job["speakers"]} >= {"Maya", "Crane", "Leo"}
+    assert pipeline.read_job(settings, job["id"])["status"] == "failed"  # not active in this process: reads as interrupted
     assert [j["id"] for j in pipeline.list_jobs(settings)] == [job["id"]]
     pipeline.delete_job(settings, job["id"])
     assert pipeline.list_jobs(settings) == []
@@ -111,6 +139,6 @@ def test_job_ids_are_validated_and_jobs_round_trip(tmp_path):
 def test_create_job_rejects_empty_and_oversized_scripts(tmp_path):
     settings = _settings(tmp_path)
     with pytest.raises(pipeline.CutoutError):
-        pipeline.create_job(settings, "t", "   ", speed=1.0, use_llm=False, use_music=False)
+        pipeline.create_job(settings, "t", "   ", speed=1.0, use_llm=False, music="none", orientation="vertical")
     with pytest.raises(pipeline.CutoutError):
-        pipeline.create_job(settings, "t", "word " * 200, speed=1.0, use_llm=False, use_music=False)
+        pipeline.create_job(settings, "t", "word " * 200, speed=1.0, use_llm=False, music="none", orientation="vertical")

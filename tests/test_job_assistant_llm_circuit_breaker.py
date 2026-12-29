@@ -15,7 +15,7 @@ def test_circuit_breaker_opens_after_configured_consecutive_timeouts():
     breaker = ConsecutiveTimeoutCircuitBreaker(threshold=2)
 
     assert breaker.record("timeout") is False
-    assert breaker.is_open is False
+    assert breaker.is_opefn is False
     assert breaker.record("timeout") is True
     assert breaker.is_open is True
 

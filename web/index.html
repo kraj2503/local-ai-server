@@ -788,7 +788,7 @@
           <div>
             <div class="eyebrow">HOME AI · VIDEO GENERATOR</div>
             <h1>Cutout Tales</h1>
-            <p class="muted">Turn a narration script into a flat-vector cutout explainer video. Everything is generated on this server.</p>
+            <p class="muted">Turn a script into a cutout-animation video or reel with a voice per character, word-synced captions and music. Everything is generated on this server.</p>
           </div>
           <span id="cutoutStatus" class="muted small" role="status">Not loaded</span>
         </header>
@@ -800,19 +800,23 @@
             <div class="eyebrow">NEW VIDEO</div>
             <label for="cutoutTitle">Title</label>
             <input id="cutoutTitle" maxlength="120" required placeholder="e.g. What if you were born as a king?">
-            <label for="cutoutScript">Narration script</label>
-            <textarea id="cutoutScript" rows="12" minlength="20" maxlength="20000" required placeholder="Write the narration. Leave a blank line between paragraphs. Each sentence becomes a beat of the video."></textarea>
-            <div class="cutout-count muted tiny"><span id="cutoutScriptCount">0</span> characters · about <span id="cutoutScriptMinutes">0</span> min of video</div>
+            <label for="cutoutScript">Script</label>
+            <textarea id="cutoutScript" rows="12" minlength="20" maxlength="20000" required placeholder="Maya worked night shifts to save a thousand dollars.&#10;Crane: The vault is empty. And your name is on the log.&#10;Maya: Then why is it signed with my name?"></textarea>
+            <p class="muted tiny">Plain lines are the narrator. <code>Name: line</code> gives that character their own voice and on-screen character; <code>Name [af_bella]: line</code> picks a voice. Up to 5 characters.</p>
+            <div class="cutout-count muted tiny"><span id="cutoutScriptCount">0</span> characters · about <span id="cutoutScriptMinutes">0</span> min of speech</div>
             <div class="cutout-options">
+              <label for="cutoutOrientation">Format</label>
+              <select id="cutoutOrientation"><option value="vertical">Vertical reel (9:16)</option><option value="landscape">Landscape video (16:9)</option></select>
+              <label for="cutoutMusic">Music bed</label>
+              <select id="cutoutMusic"><option value="calm">Calm</option><option value="suspense">Suspense (heartbeat and a sudden drop)</option><option value="none">None</option></select>
               <label class="cutout-check"><input id="cutoutUseLlm" type="checkbox" checked> Plan shots with the local AI model</label>
-              <label class="cutout-check"><input id="cutoutUseMusic" type="checkbox"> Add music bed (if configured)</label>
-              <label for="cutoutSpeed">Narration speed <span id="cutoutSpeedValue">1.0×</span></label>
+              <label for="cutoutSpeed">Speaking speed <span id="cutoutSpeedValue">1.0×</span></label>
               <input id="cutoutSpeed" type="range" min="0.7" max="1.4" step="0.05" value="1">
             </div>
             <div class="story-form-actions">
               <button id="cutoutSubmit" class="primary-button" type="submit">Generate video</button>
             </div>
-            <p class="muted tiny">Renders in the background, one video at a time, at low priority. A 2-minute video renders in roughly 4–8 minutes, plus narration and planning time.</p>
+            <p class="muted tiny">Renders in the background, one video at a time, at low priority. A 30-second reel takes a few minutes; longer videos scale with length. One video renders at a time.</p>
           </form>
 
           <section class="panel cutout-jobs">

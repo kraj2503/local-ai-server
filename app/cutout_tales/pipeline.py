@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
+from app.cutout_tales.script_parser import ScriptError, parse_script, story_json
 from app.cutout_tales.spec_builder import build_spec
 
 logger = logging.getLogger(__name__)
@@ -93,37 +94,22 @@ def delete_job(settings: Settings, job_id: str) -> None:
     shutil.rmtree(job_dir(settings, job_id), ignore_errors=True)
 
 
-def split_paragraphs(script: str, max_sentences: int = 12) -> list[str]:
-    """Blank-line paragraphs; a long paragraph is split so each narration part stays short."""
-    paragraphs: list[str] = []
-    for block in re.split(r"\n\s*\n", script.strip()):
-        text = " ".join(block.split())
-        if not text:
-            continue
-        sentences = re.split(r"(?<=[.?!”\"])\s+", text)
-        if len(sentences) <= max_sentences:
-            paragraphs.append(text)
-            continue
-        chunks = -(-len(sentences) // max_sentences)
-        size = -(-len(sentences) // chunks)
-        paragraphs += [" ".join(sentences[i : i + size]) for i in range(0, len(sentences), size)]
-    return paragraphs
-
-
-def create_job(settings: Settings, title: str, script: str, *, speed: float, use_llm: bool, use_music: bool) -> dict[str, Any]:
-    paragraphs = split_paragraphs(script)
-    if not paragraphs:
-        raise CutoutError("The script is empty.")
+def create_job(settings: Settings, title: str, script: str, *, speed: float, use_llm: bool, music: str, orientation: str) -> dict[str, Any]:
     if len(script) > settings.cutout_tales_max_script_chars:
         raise CutoutError(f"The script is longer than {settings.cutout_tales_max_script_chars} characters.")
+    try:
+        lines, cast = parse_script(script)
+    except ScriptError as exc:
+        raise CutoutError(str(exc)) from exc
     job_id = uuid.uuid4().hex
     directory = job_dir(settings, job_id)
     directory.mkdir(parents=True, exist_ok=False)
-    (directory / "script.txt").write_text("\n\n".join(paragraphs) + "\n")
+    (directory / "script.txt").write_text(script.strip() + "\n")
     job = {
         "id": job_id, "title": title.strip()[:120] or "Untitled", "status": "queued", "stage": "queued", "progress": 0,
-        "error": None, "planner": None, "created_at": _now(), "updated_at": _now(), "parts": len(paragraphs),
-        "speed": speed, "use_llm": use_llm, "use_music": use_music, "duration": None,
+        "error": None, "planner": None, "created_at": _now(), "updated_at": _now(), "lines": len(lines),
+        "speed": speed, "use_llm": use_llm, "music": music, "orientation": orientation, "duration": None,
+        "speakers": [{"name": c["name"], "voice": c["voice"], "character": c["char"]} for c in cast.values()],
         "has_video": False, "has_preview": False,
     }
     _write_job(settings, job)
@@ -137,20 +123,19 @@ def readiness(settings: Settings) -> dict[str, Any]:
     if not py.is_file():
         problems.append(f"Renderer virtualenv missing: {py}. See tools/growkaz_cutout/README.md.")
     else:
-        probe = subprocess.run([str(py), "-c", "import cairo, numpy, PIL"], capture_output=True, text=True)
+        probe = subprocess.run([str(py), "-c", "import cairo, numpy, PIL, kokoro_onnx, soundfile"], capture_output=True, text=True)
         if probe.returncode != 0:
-            problems.append("Renderer libraries missing (pycairo, numpy, pillow) in the tool virtualenv.")
+            problems.append("Renderer or voice libraries missing in the tool virtualenv (pycairo, numpy, pillow, kokoro-onnx, soundfile).")
     if shutil.which("ffmpeg") is None:
         problems.append("ffmpeg is not installed.")
-    if settings.cutout_tales_voice_engine == "piper":
-        if not settings.story_studio_piper_executable.is_file() or not settings.story_studio_voice_model.is_file():
-            problems.append("Piper narration is not available (check the Story Studio voice settings).")
-    elif not settings.cutout_tales_kokoro_dir or not settings.cutout_tales_kokoro_dir.is_dir():
-        problems.append("Kokoro model directory is not configured.")
-    if not settings.cutout_tales_output_dir.parent.exists():
-        problems.append(f"Output location does not exist: {settings.cutout_tales_output_dir.parent}")
-    return {"ready": not problems, "problems": problems, "voice_engine": settings.cutout_tales_voice_engine,
-            "llm_model": settings.cutout_tales_llm_model, "music": bool(settings.cutout_tales_music_path)}
+    kokoro = settings.cutout_tales_kokoro_dir
+    if not (kokoro / "kokoro-v1.0.onnx").is_file() or not (kokoro / "voices-v1.0.bin").is_file():
+        problems.append(f"Kokoro model files not found in {kokoro}.")
+    root = settings.cutout_tales_output_dir
+    ancestor = next((p for p in (root, *root.parents) if p.exists()), None)
+    if ancestor is None or not os.access(ancestor, os.W_OK):
+        problems.append(f"Cannot write to the output location: {root}")
+    return {"ready": not problems, "problems": problems, "llm_model": settings.cutout_tales_llm_model}
 
 
 async def _run(settings: Settings, job: dict[str, Any], argv: list[str], *, extra_env: dict[str, str] | None = None) -> str:
@@ -213,35 +198,25 @@ async def _stage(settings: Settings, job: dict[str, Any], stage: str, progress: 
 async def _run_stages(settings: Settings, job: dict[str, Any]) -> None:
     directory = job_dir(settings, job["id"])
     py, tools = str(tool_python(settings)), settings.cutout_tales_tool_dir
-    paragraphs = (directory / "script.txt").read_text().strip().split("\n\n")
-    n = len(paragraphs)
+    lines, cast = parse_script((directory / "script.txt").read_text())
 
-    await _stage(settings, job, "narration", 5)
-    if settings.cutout_tales_voice_engine == "piper":
-        await _run(settings, job, [py, str(tools / "scripts" / "voice_piper.py"), "script.txt",
-                                   "--piper", str(settings.story_studio_piper_executable),
-                                   "--model", str(settings.story_studio_voice_model), "--speed", str(job["speed"])])
-    else:
-        await _run(settings, job, [py, str(tools / "scripts" / "voice.py"), "script.txt",
-                                   "--voice", settings.cutout_tales_kokoro_voice, "--speed", str(job["speed"])],
-                   extra_env={"KOKORO_DIR": str(settings.cutout_tales_kokoro_dir)})
-    wavs = [f"voice/part{i}.wav" for i in range(1, n + 1)]
-
-    await _stage(settings, job, "timing", 22)
-    (directory / "align_script.txt").write_text("\n".join(paragraphs) + "\n")  # align.py wants one paragraph per line
-    await _run(settings, job, [py, str(tools / "scripts" / "align.py"), "align_script.txt", *wavs])
+    await _stage(settings, job, "voices and timing", 8)
+    (directory / "story.json").write_text(json.dumps(story_json(lines, cast, job["speed"]), indent=1))
+    await _run(settings, job, [py, str(tools / "scripts" / "voice_cast.py"), "story.json"],
+               extra_env={"KOKORO_DIR": str(settings.cutout_tales_kokoro_dir), "WHISPER_MODEL": settings.cutout_tales_whisper_model})
     timing_path = directory / "timing.json"
-    if not timing_path.is_file():
-        raise CutoutError("Timing step produced no timing.json.")
+    if not timing_path.is_file() or not (directory / "voice.wav").is_file():
+        raise CutoutError("The voice step produced no audio.")
     timing = json.loads(timing_path.read_text())
+    duration = timing[0][-1]["t1"]
+    job["duration"] = round(duration, 1)
 
-    await _stage(settings, job, "planning shots", 32)
-    spec, planner = await build_spec(timing, job["title"], _llm(settings) if job["use_llm"] else None)
+    await _stage(settings, job, "planning shots", 30)
+    spec, planner = await build_spec(timing, job["title"], cast, _llm(settings) if job["use_llm"] else None, orientation=job["orientation"])
     (directory / "spec.json").write_text(json.dumps(spec, indent=2))
     job["planner"] = planner
-    job["duration"] = round(sum(part[-1]["t1"] for part in timing), 1)
 
-    env = {"SPEC": str(directory / "spec.json"), "TIMING": str(timing_path)}
+    env = {"SPEC": str(directory / "spec.json"), "TIMING": str(timing_path), "WORDS": str(directory / "words.json")}
     renderer = str(tools / "scripts" / "spec_explainer.py")
     await _stage(settings, job, "preview", 40)
     await _run(settings, job, [py, renderer, "1", "qc"], extra_env=env)
@@ -249,23 +224,23 @@ async def _run_stages(settings: Settings, job: dict[str, Any]) -> None:
         job["has_preview"] = True
         _write_job(settings, job)
 
-    for i in range(1, n + 1):
-        await _stage(settings, job, f"rendering part {i} of {n}", 45 + int(40 * (i - 1) / n))
-        await _run(settings, job, [py, renderer, str(i), "full"], extra_env=env)
+    await _stage(settings, job, "rendering video", 45)
+    await _run(settings, job, [py, renderer, "1", "full"], extra_env=env)
 
     await _stage(settings, job, "sound and mix", 88)
     await _run(settings, job, [py, str(tools / "scripts" / "sfx.py"), renderer], extra_env=env)
-    parts_video = [f"part{i}_video.mp4" for i in range(1, n + 1)]
-    (directory / "video_list.txt").write_text("".join(f"file '{p}'\n" for p in parts_video))
-    (directory / "voice_list.txt").write_text("".join(f"file '{w}'\n" for w in wavs))
-    await _run(settings, job, ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "video_list.txt", "-c", "copy", "video_all.mp4"])
-    await _run(settings, job, ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "voice_list.txt", "-c", "copy", "voice_all.wav"])
-    mix = [py, str(tools / "scripts" / "mix.py"), "video_all.mp4", "final.mp4", "--voice", "voice_all.wav", "--sfx", "sfx.wav"]
-    if job["use_music"] and settings.cutout_tales_music_path and settings.cutout_tales_music_path.is_file():
-        mix += ["--music", str(settings.cutout_tales_music_path)]
+    mix = [py, str(tools / "scripts" / "mix.py"), "part1_video.mp4", "final.mp4", "--voice", "voice.wav", "--sfx", "sfx.wav"]
+    if job["music"] != "none":
+        bed = [py, str(tools / "scripts" / "music_bed.py"), "--duration", f"{duration:.2f}", "--out", "bed.wav", "--cues", "cues.wav", "--mood", job["music"]]
+        if job["music"] == "suspense":
+            last = timing[0][-1]["t0"]
+            bed += ["--heart", f"{duration * 0.6:.2f}", "--riser", f"{max(0.0, last - 2.2):.2f}", "--drop", f"{last:.2f}"]
+        await _run(settings, job, bed)
+        await _run(settings, job, ["ffmpeg", "-y", "-v", "error", "-i", "sfx.wav", "-i", "cues.wav", "-filter_complex", "amix=inputs=2:normalize=0", "sfx_all.wav"])
+        mix[mix.index("sfx.wav")] = "sfx_all.wav"
+        mix += ["--music", "bed.wav", "--music-db", "-11" if job["music"] == "suspense" else "-14"]
     await _run(settings, job, mix)
-    for temp in parts_video + ["video_all.mp4", "voice_all.wav"]:
-        (directory / temp).unlink(missing_ok=True)
+    (directory / "part1_video.mp4").unlink(missing_ok=True)
 
     job.update(status="succeeded", stage="done", progress=100, error=None, has_video=True)
     _write_job(settings, job)
