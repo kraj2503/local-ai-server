@@ -140,7 +140,14 @@ class _Slots:
 
 def _context(lines: list[dict[str, Any]], groups: list[tuple[int, int]], cast: Cast, layout: Layout) -> list[dict[str, Any]]:
     """Per shot: its lines, duration, on-screen speakers (carried across narration shots) and first-appearance flags."""
-    order = [w for w in dict.fromkeys(l["who"] for l in lines) if not cast.get(w, {}).get("narrator", False)]
+    speakers_all = [w for w in dict.fromkeys(l["who"] for l in lines) if not cast.get(w, {}).get("narrator", False)]
+    narration = " ".join(l["text"] for l in lines if cast.get(l["who"], {}).get("narrator", False)).lower()
+
+    def mentions(text: str) -> list[str]:
+        return [w for w in speakers_all if re.search(rf"\b{re.escape(cast[w]['name'].lower())}\b", text.lower())]
+
+    # protagonists first: the characters the narration talks about most, then by order of first speech
+    order = sorted(speakers_all, key=lambda w: (-len(re.findall(rf"\b{re.escape(cast[w]['name'].lower())}\b", narration)), speakers_all.index(w)))
     present: list[str] = order[: layout.max_chars]
     shots, seen = [], set()
     for idx, (i0, i1) in enumerate(groups):
@@ -148,10 +155,13 @@ def _context(lines: list[dict[str, Any]], groups: list[tuple[int, int]], cast: C
         speakers = [w for w in dict.fromkeys(l["who"] for l in sub) if w in cast and not cast[w].get("narrator")]
         if speakers:
             present = speakers[: layout.max_chars]
-            others = [w for w in order if w not in present]  # keep the previous partner in frame for dialogue
-            if len(present) < layout.max_chars and others and idx > 0 and len(speakers) == 1:
+            if len(present) < layout.max_chars and idx > 0 and len(speakers) == 1:  # keep the previous partner in frame
                 prev = [w for w in shots[-1]["present"] if w not in present]
                 present = (present + prev)[: layout.max_chars] if prev else present
+        else:
+            named = mentions(" ".join(l["text"] for l in sub))
+            if named:
+                present = (named + [w for w in present if w not in named])[: layout.max_chars]
         t0, t1 = sub[0]["t0"], sub[-1]["t1"]
         shots.append({
             "index": idx, "range": (i0, i1), "lines": sub, "t0": t0, "duration": t1 - t0, "present": list(present),
@@ -224,6 +234,8 @@ def sanitize_shot(raw: Any, shot: dict[str, Any], cast: Cast, layout: Layout) ->
             base["text"] = text.upper() if kind != "tag" else text
         if kind == "tag":
             base["who"] = names.get(str(item.get("who", "")).upper())
+            if base["who"] not in {c["who"] for c in chars}:
+                continue
             if item.get("sub"):
                 base["sub"] = _shorten(item["sub"], 28)
         if kind == "bigword":
