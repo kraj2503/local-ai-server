@@ -120,9 +120,9 @@ class Settings(BaseSettings):
     pwa_session_ttl_seconds: int = 2592000
     pwa_allowed_origin: str | None = None
 
-    # Job discovery defaults: four daily runs in the user's configured timezone.
+    # Job discovery defaults: two daily runs (12:00 and 20:00) in the user's configured timezone.
     job_discovery_schedule_enabled: bool = True
-    job_discovery_cron: str = "0 7,11,15,19 * * *"
+    job_discovery_cron: str = "0 12,20 * * *"
     job_discovery_timezone: str = "Asia/Kolkata"
     job_discovery_results_per_query: int = Field(default=15, ge=1, le=20)
     job_discovery_max_search_queries: int = Field(default=40, ge=10, le=40)

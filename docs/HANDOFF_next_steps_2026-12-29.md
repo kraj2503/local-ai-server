@@ -28,7 +28,7 @@ the new UI in a browser, the DOCX in Word.
 
 ## 2. Tasks, in priority order
 
-1. **Seniority penalty.** Profile has about 1.5 years of experience. Add a score penalty in `matching.py` for Senior/Sr/Lead
+1. **Seniority penalty.** The user has 2.5+ years of experience (first role started 2024-07). Add a mild score penalty in `matching.py` for Senior/Sr/Lead
    titles (do not hide them), with a reason line, and a test.
 2. **Fill missing company names** for ATS-sourced jobs (Greenhouse/Lever boards do not always return the company); derive from the board slug as done for Ashby in `ats.py`.
 3. **Verify Indian-site queries** after search recovers: run each simple query once, check the URLs are individual vacancies and pass extraction. Use at most a handful of queries, with pauses.

@@ -10,7 +10,7 @@ Repository: https://github.com/kraj2503/local-ai-server
 
 - Local AI chat through a provider abstraction (Ollama in the documented Dell deployment).
 - Persistent conversations and memory workflows.
-- Job Assistant: career profile, discovery (search, public feeds, company ATS boards incl. Indian companies, funding watch), matching/scoring, tailored one-page resumes (PDF and DOCX) and a four-times-daily report email with a resume ZIP.
+- Job Assistant: career profile, discovery (search, public feeds, company ATS boards incl. Indian companies, funding watch), matching/scoring, tailored one-page resumes (PDF and DOCX) and a twice-daily report email with a resume ZIP.
 - Smart-home device discovery and control integrations (Tuya work remains ongoing).
 - Story Studio: story/package generation, episode/run persistence, narration, image generation, and animatic workflows.
 - Browser-based UI/PWA.

@@ -43,7 +43,7 @@ invent); say "ATS-readability checks passed", never "passes all ATS".
 
 ## 4. Job discovery pipeline
 
-Runs at 07:00, 11:00, 15:00 and 19:00 IST (`JOB_DISCOVERY_CRON`) or on demand (PWA button, chat tool).
+Runs twice daily, at 12:00 (noon) and 20:00 (8 pm) IST (`JOB_DISCOVERY_CRON`) or on demand (PWA button, chat tool).
 `JobDiscoveryService.run` in `app/job_assistant/discovery_service.py`:
 
 1. **Plan queries** (`query_planner.py`, max 40): every preferred title worldwide/remote; every title per preferred
@@ -155,7 +155,7 @@ new routes yet. Do not commit `app/__pycache__/main.cpython-313.pyc` (tracked by
 ## 10. Open items
 
 1. Smoke-test chat tools in a real conversation ("show my top 5 jobs", "tailor resumes for my top 3").
-2. Seniority: about 1.5 years of experience, but Senior roles still enter at scores 55 to 77. Add a score penalty.
+2. Seniority: the user has 2.5+ years of experience (first role started 2024-07). Senior roles (usually 5+ years) still enter at scores 55 to 77; add a mild score penalty, not a filter.
 3. Some ATS-sourced jobs have no company name; fill it from the board.
 4. "Re-evaluate + tailor all active jobs" made a 554-resume batch; change it to top N by score.
 5. Mark resumes outdated when the profile revision changes; add Regenerate.
